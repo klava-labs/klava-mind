@@ -1,3 +1,5 @@
+<img src="assets/banner.jpg" alt="Klava Mind: a red rocket flying past a blue planet, its yellow trail tied in a loop" width="100%">
+
 # Klava Mind
 
 Long-term memory for [Hermes Agent](https://github.com/NousResearch/hermes-agent) that stays on your machine.
