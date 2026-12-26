@@ -24,11 +24,11 @@ MESSAGE = ("session_id", "role", "content", "timestamp", "active", "compacted", 
 # Hermes masks secrets in what it hands to a memory plugin. Its history file is raw, so the common shapes are masked here.
 SECRET = re.compile(r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
                     r"|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{20,}|\b\d{8,10}:AA[\w-]{30,}|eyJ[\w-]{10,2000}\.[\w-]{10,4000}\.[\w-]{10,2000}"
-                    r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----[^-]*(?:-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)?")
+                    r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----))*(?:-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)?")
 IN_LINK = re.compile(r"(://[^/\s:@]{0,100}:)[^/\s@]{1,300}@")
 SCHEME = re.compile(r"(?i)\b((?:bearer|basic)\s+)[\w.~+/=-]{8,}")
-NAMED = re.compile(r"""(?i)((?<![\w-])[\w-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|access[_-]?key|private[_-]?key|пароль|токен)(?:[_-]\w{1,20}){0,3}["']?"""
-                   r"""\s{0,5}(?:is\s{0,5}[:=]?\s{1,5}|[:=]\s{0,5}))("[^"]*"|'[^']*'|[^\s"']+)""")
+NAMED = re.compile(r"""(?i)((?<![\w-])[\w-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|access[_-]?key|private[_-]?key|парол\w{0,5}|токен\w{0,5})(?:[_-]\w{1,20}){0,3}\\?["']?"""
+                   r"""\s{0,5}(?:is\s{0,5}[:=]?\s{1,5}|[:=]\s{0,5}))(\\?"[^"]*"\S*|\\?'[^']*'\S*|\S+)""")
 
 
 def mask(text: str) -> str:
@@ -112,7 +112,7 @@ def run(home: Path, embedder: Any, say: Callable[[str], None], agree: Callable[[
                 user, reply = mask(user), mask(reply)
                 # the same words in the same conversation: saved live, imported before, or carried over by a compression
                 who = whose[s["id"]]
-                if worth_keeping(user, reply) and not store.has(who, pieces, user) and not store.was_forgotten(who, s["id"], pieces, at, until):
+                if worth_keeping(user, reply) and not store.has(who, pieces, user) and not store.was_forgotten(s["id"], pieces, at, until):
                     store.add(who, s["id"], f"{user}\n{reply}".strip(), datetime.fromtimestamp(at, timezone.utc))
                     added += 1
         say(f"Added {added} turns. They can already be found by words.")

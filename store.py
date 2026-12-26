@@ -70,13 +70,13 @@ class Store:
         return self.con().execute(f"select 1 from turns where session in ({','.join('?' * len(sessions))}) and person=? and (text=? or substr(text, 1, ?)=?)",
                                   (*sessions, person, opening, len(opening) + 1, opening + "\n")).fetchone() is not None
 
-    def was_forgotten(self, person: str, session: str, sessions: tuple[str, ...], at: float, until: float) -> bool:
-        """Did the person erase the turn that began at ``at``, before the next one at ``until``? A live turn is dated by its end,
-        an imported one by its start, both to the second. In the other pieces of the conversation, look no further than an hour."""
+    def was_forgotten(self, session: str, sessions: tuple[str, ...], at: float, until: float) -> bool:
+        """Was the turn erased that began at ``at``, before the next one at ``until``? A live turn is dated by its end,
+        an imported one by its start, both to the second. In the other pieces of the conversation, look no further than an hour. Whose it was does not matter: accounts can be linked later, sessions stay the same."""
         first, last = math.floor(at), max(math.floor(min(until, 32503680000)), math.floor(at) + 1)
         iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")  # noqa: E731
-        return self.con().execute(f"select 1 from forgotten where person=? and at>=? and ((session=? and at<?) or (session in ({','.join('?' * len(sessions))}) and at<?))",
-                                  (person, iso(first), session, iso(last), *sessions, iso(min(last, first + 3600)))).fetchone() is not None
+        return self.con().execute(f"select 1 from forgotten where at>=? and ((session=? and at<?) or (session in ({','.join('?' * len(sessions))}) and at<?))",
+                                  (iso(first), session, iso(last), *sessions, iso(min(last, first + 3600)))).fetchone() is not None
 
     def pending(self) -> int:
         return self.con().execute("select count(*) from turns where full_vec is null").fetchone()[0]

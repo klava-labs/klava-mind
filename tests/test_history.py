@@ -105,6 +105,22 @@ class ImportTests(Base):
             self.assertNotIn(v, history.mask("note " + line + " end"), line); self.assertNotIn("QWERTYUIOP123456", history.mask(line)); self.assertTrue(history.mask("note " + line).startswith("note "))
         for harmless in ("The secretary: Anna, room 5", "keyboard: the blue one", "We talked about tokens and passwords today", "http://example.com:8080/a@b"): self.assertEqual(history.mask(harmless), harmless)
 
+    def test_every_name_with_every_way_to_write_it(self):
+        names = ("password", "DB_PASSWORD", "db-password", "clientSecret", "secret", "api key", "API_KEY", "access_token", "token", "AWS_SECRET_ACCESS_KEY", "SECRET_KEY_BASE", "private_key", "pwd",
+                 "пароль", "пароля", "паролем", "токен", "токена", "Пароль")
+        marks, values = (": ", "=", " = ", ":", " is ", " is: "), ("Qz7xQz7x", "a'Qz7xQz7x", 'a"Qz7xQz7x', "Qz7x#Qz7x", "a-Qz7x-Qz7x")
+        for name in names:
+            for mark in marks:
+                for v in values:
+                    for line in (f"{name}{mark}{v}", f"note, {name}{mark}{v} end", f"({name}{mark}{v})", f'{{"{name}"{mark}"{v}"}}' if mark == ": " and '"' not in v else "", f'\\"{name}\\": \\"{v}\\"', f'{name}{mark}"{v}', f"export {name}{mark}'{v}"):
+                        self.assertNotIn("Qz7x", history.mask(line), line)
+                self.assertNotIn("Qz7x", history.mask(f'{name}{mark}"two words Qz7x"'))
+
+    def test_whole_private_keys(self):
+        dash, body = "-" * 5, "MIIEQz7x\nQz7x+/ab\n"
+        for kind, head in (("RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n"), ("OPENSSH PRIVATE KEY", ""), ("PGP PRIVATE KEY BLOCK", "Comment: a-b -- c\n\n")):
+            key = f"{dash}BEGIN {kind}{dash}\n{head}{body}{dash}END {kind}{dash}"; self.assertEqual(history.mask(f"here {key} thanks"), "here *** thanks"); self.assertNotIn("Qz7x", history.mask(key[:-20]))
+
     def test_masking_stays_fast_on_odd_text(self):
         start = time.monotonic()
         for odd in ("a-" * 50000, "password" * 9000, "token " * 15000, "://" * 30000, ("-----BEGIN PRIVATE" + " KEY-----") * 2000, "eyJ" + "a." * 40000): history.mask(odd)
@@ -132,6 +148,10 @@ class ImportTests(Base):
     def test_forgetting_is_personal(self):
         for n, u in enumerate("78"): self.chat(f"t{u}", "telegram", *KITE, user_id=u, chat_id=u, chat_type="dm")
         self.go(); self.forget("surprise red kite", platform="telegram", user_id="7", chat_type="dm"); self.go(); self.assertEqual({p for p, *_ in self.memory()}, {"telegram:user:8"})
+
+    def test_forgotten_stays_forgotten_after_accounts_are_linked(self):
+        self.chat("t", "telegram", *TEA, *KITE, user_id="7", chat_id="7", chat_type="dm"); self.go(); self.forget("surprise red kite", platform="telegram", user_id="7", chat_type="dm")
+        (self.home / "klava-mind/people.json").write_text('{"telegram:user:7": "owner"}'); self.go(); self.assertEqual(set(self.firsts()), {TEA[0][1]})
 
     def test_what_is_remembered_about_forgetting_has_no_words(self):
         self.chat("s1", "cli", *KITE); self.go(); self.forget("surprise red kite"); raw = b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())
