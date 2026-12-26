@@ -9,7 +9,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from agent.memory_provider import MemoryProvider, is_trivial_prompt
+from hermes_sdk import Plugin
+from hermes_sdk.memory import is_trivial_prompt
+from hermes_sdk.providers import MemoryProvider
 
 from .embed import Embedder
 from .search import Hit, Searcher
@@ -163,5 +165,5 @@ class KlavaMind(MemoryProvider):
                 self._store.close()
 
 
-def register(ctx: Any) -> None:
-    ctx.register_memory_provider(KlavaMind())
+plugin = Plugin()
+plugin.memory(KlavaMind)

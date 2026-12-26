@@ -1,13 +1,15 @@
 name: klava-mind
-version: 0.1.0
+version: 0.1.1
 description: Long-term memory that stays on your machine. Remembers every conversation, finds it by meaning, by words and by date, and keeps people apart.
 manifest_version: 2
 api_version: 1
 license: MIT
 homepage: https://github.com/jaksoncompany888-stack/klava-mind
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.1.0"
 tags: [memory, recall, local]
-provides_tools: [klava_mind_recall, klava_mind_forget]
+provides_tools:
+  - klava_mind_forget
+  - klava_mind_recall
 python_dependencies:
   - "numpy>=1.26,<3"
   - "onnxruntime>=1.20,<2"

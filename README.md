@@ -28,7 +28,7 @@ hermes config set memory.provider klava-mind
 
 Restart Hermes. The first start downloads the search model, about 475 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, and turns are already being saved.
 
-Needs Hermes 0.23 or newer. Tested on 0.23.3 and 1.1.1.
+Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.com/jaksoncompany888-stack/klava-mind/tree/v0.1.0) tag: same memory, older plugin interface.
 
 ## How well does it find things
 
