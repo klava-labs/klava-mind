@@ -1,6 +1,7 @@
 """Everything Klava Mind keeps: one SQLite file with the turns, two word indexes and the vectors."""
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
@@ -21,6 +22,7 @@ create index if not exists turns_person on turns(person, id);
 create index if not exists turns_session on turns(session);
 create virtual table if not exists head_words using fts5(stems, content='', contentless_delete=1);
 create virtual table if not exists full_words using fts5(stems, content='', contentless_delete=1);
+create table if not exists forgotten(person text not null, session text not null, at text not null);
 create table if not exists state(one integer primary key check(one=1), version integer not null);
 insert or ignore into state values(1, 0);
 """
@@ -68,6 +70,14 @@ class Store:
         return self.con().execute(f"select 1 from turns where session in ({','.join('?' * len(sessions))}) and person=? and (text=? or substr(text, 1, ?)=?)",
                                   (*sessions, person, opening, len(opening) + 1, opening + "\n")).fetchone() is not None
 
+    def was_forgotten(self, person: str, session: str, sessions: tuple[str, ...], at: float, until: float) -> bool:
+        """Did the person erase the turn that began at ``at``, before the next one at ``until``? A live turn is dated by its end,
+        an imported one by its start, both to the second. In the other pieces of the conversation, look no further than an hour."""
+        first, last = math.floor(at), max(math.floor(min(until, 32503680000)), math.floor(at) + 1)
+        iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")  # noqa: E731
+        return self.con().execute(f"select 1 from forgotten where person=? and at>=? and ((session=? and at<?) or (session in ({','.join('?' * len(sessions))}) and at<?))",
+                                  (person, iso(first), session, iso(last), *sessions, iso(min(last, first + 3600)))).fetchone() is not None
+
     def pending(self) -> int:
         return self.con().execute("select count(*) from turns where full_vec is null").fetchone()[0]
 
@@ -85,10 +95,13 @@ class Store:
         return done
 
     def forget(self, person: str, ids: list[int]) -> int:
-        """Delete turns for good, text and indexes together. Only the person's own."""
+        """Delete turns for good, text and indexes together. Only the person's own.
+
+        What stays is whose, in which session and when, without a word of it: otherwise the next import would bring it back."""
         n = 0
         with self._write, self.con() as con:
             for i in ids:
+                con.execute("insert into forgotten select person, session, at from turns where id=? and person=?", (int(i), person))
                 if con.execute("delete from turns where id=? and person=?", (int(i), person)).rowcount:
                     con.execute("delete from head_words where rowid=?", (int(i),))
                     con.execute("delete from full_words where rowid=?", (int(i),))

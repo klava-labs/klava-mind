@@ -98,8 +98,8 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 - Everything is in `klava-mind/` inside your Hermes home. On Linux and macOS the folder is readable only by you. On Windows it relies on the permissions of your user profile. It is not encrypted
 - `import` reads Hermes's own history file, `state.db`, and never writes to it. Hermes offers no public way for a memory plugin to do this, so if the format changes, the command stops and says so
 - Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
-- `klava_mind_forget` erases the text and its search entries from the file. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it
-- Conversations are saved in full. Common shapes of keys and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you forget it
+- `klava_mind_forget` erases the text and its search entries from the file. Only the time and the session stay, without a word of the text, so that `import` does not bring it back. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it
+- Conversations are saved in full. Common shapes of keys, links with a password in them and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you forget it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already
 - To start over, stop Hermes and delete the folder
 

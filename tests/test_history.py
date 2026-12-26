@@ -2,7 +2,9 @@
 import importlib
 import json
 import sqlite3
+import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from test_klava_mind import KM, Base
@@ -95,6 +97,45 @@ class ImportTests(Base):
         for n, f in enumerate(fakes): self.chat(f"s{n}", "cli", ("user", f"Please remember for the demo that password: {f}" if "hunter" in f else f"Use this one for the demo server {f} today"), ("assistant", f"Saved: password={f}" if "hunter" in f else f"I will use {f} then."))
         self.go(); self.assertEqual(len(self.memory()), 4); raw = b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())
         for f in fakes: self.assertNotIn(f.encode(), raw, f[:6])
+
+    def test_more_shapes_of_secrets(self):
+        v = "Qz7" * 9
+        for n, line in enumerate((f"DB_PASSWORD={v}", f"AWS_SECRET_ACCESS_KEY={v}", f"client_secret: {v}", f'"accessToken": "{v}"', f"Authorization: Bearer {v}", f"curl -H 'authorization: Basic {v}'", f"postgres://bob:{v}@db.example/shop",
+                                  f"my password is {v}", f"password is: {v}", "sk_" + f"live_{v}", "glpat" + f"-{v}", "ASIA" + "QWERTYUIOP123456", f"пароль: {v}")):
+            self.assertNotIn(v, history.mask("note " + line + " end"), line); self.assertNotIn("QWERTYUIOP123456", history.mask(line)); self.assertTrue(history.mask("note " + line).startswith("note "))
+        for harmless in ("The secretary: Anna, room 5", "keyboard: the blue one", "We talked about tokens and passwords today", "http://example.com:8080/a@b"): self.assertEqual(history.mask(harmless), harmless)
+
+    def test_masking_stays_fast_on_odd_text(self):
+        start = time.monotonic()
+        for odd in ("a-" * 50000, "password" * 9000, "token " * 15000, "://" * 30000, ("-----BEGIN PRIVATE" + " KEY-----") * 2000, "eyJ" + "a." * 40000): history.mask(odd)
+        self.assertLess(time.monotonic() - start, 3)
+
+    # -- forgetting -----------------------------------------------------------------
+
+    def forget(self, words, **who):
+        p = self.provider("later", **who); found = json.loads(p.handle_tool_call("klava_mind_recall", {"query": words, "limit": 1}))["found"]
+        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]}))["forgotten"], 1); p.shutdown()
+
+    def test_forgotten_stays_forgotten(self):
+        self.chat("s1", "cli", *TEA, *KITE, ("user", "Who waters the plants on Monday?"), ("assistant", "Sam does, before lunch.")); self.go(); self.forget("surprise red kite"); self.go()
+        self.assertEqual(self.firsts(), [TEA[0][1], "Who waters the plants on Monday?"])
+
+    def test_forgotten_live_turn_does_not_come_back_even_if_the_text_differs(self):
+        now = datetime.now(timezone.utc).timestamp(); self.chat("s1", "cli", *TEA, ("user", "My private surprise is a red kite, password: hunter2hunter2"), ("assistant", "Quiet as a mouse."), at=now - 150.5)
+        p = self.provider("s1"); p.sync_turn("My private surprise is a red kite, password: [REDACTED]", "Quiet as a mouse."); self.settle(p); p.shutdown(); self.forget("surprise red kite"); self.go(); self.assertEqual(self.firsts(), [TEA[0][1]])
+
+    def test_forgotten_in_a_compressed_conversation(self):
+        self.chat("a", "cli", *TEA, *KITE, end_reason="compression"); self.go(); self.forget("surprise red kite")
+        self.chat("b", "cli", *KITE, ("user", "Who waters the plants on Monday?"), ("assistant", "Sam does, before lunch."), parent_session_id="a", at=MAY + 120); self.go()
+        self.assertEqual(self.firsts(), [TEA[0][1], "Who waters the plants on Monday?"])
+
+    def test_forgetting_is_personal(self):
+        for n, u in enumerate("78"): self.chat(f"t{u}", "telegram", *KITE, user_id=u, chat_id=u, chat_type="dm")
+        self.go(); self.forget("surprise red kite", platform="telegram", user_id="7", chat_type="dm"); self.go(); self.assertEqual({p for p, *_ in self.memory()}, {"telegram:user:8"})
+
+    def test_what_is_remembered_about_forgetting_has_no_words(self):
+        self.chat("s1", "cli", *KITE); self.go(); self.forget("surprise red kite"); raw = b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())
+        for w in (b"kite", b"Robin", b"surpris"): self.assertNotIn(w, raw)
 
     # -- running it more than once ------------------------------------------------
 
