@@ -5,7 +5,7 @@ import json
 import logging
 import queue
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -40,12 +40,17 @@ FORGET = {
 }
 
 
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class KlavaMind(MemoryProvider):
     def __init__(self) -> None:
         self._store: Store | None = None
         self._jobs: queue.Queue = queue.Queue()
         self._person = self._session = ""
         self._writes = False
+        self._began: dict[str, datetime] = {}
 
     @property
     def name(self) -> str:
@@ -89,10 +94,15 @@ class KlavaMind(MemoryProvider):
 
     # -- writing --------------------------------------------------------------
 
+    def on_turn_start(self, turn_number: int, message: str, **kwargs: Any) -> None:
+        self._began[(message or "").strip()] = now()
+        while len(self._began) > 50:
+            self._began.pop(next(iter(self._began)))
+
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "", messages: Any = None) -> None:
         user, reply = (user_content or "").strip(), (assistant_content or "").strip()
         if self._writes and self._store and worth_keeping(user, reply):
-            self._store.add(self._person, session_id or self._session, f"{user}\n{reply}".strip())
+            self._store.add(self._person, session_id or self._session, f"{user}\n{reply}".strip(), self._began.pop(user, None) or now())
             self._jobs.put(True)
 
     def on_session_switch(self, new_session_id: str, **kwargs: Any) -> None:

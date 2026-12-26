@@ -25,14 +25,14 @@ MESSAGE = ("session_id", "role", "content", "timestamp", "active", "compacted", 
 SECRET = re.compile(r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
                     r"|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{20,}|\b\d{8,10}:AA[\w-]{30,}|eyJ[\w-]{10,2000}\.[\w-]{10,4000}\.[\w-]{10,2000}"
                     r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----))*(?:-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)?")
-IN_LINK = re.compile(r"(://[^/\s:@]{0,100}:)[^/\s@]{1,300}@")
+IN_LINK = re.compile(r"((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^/\s:@]{0,100}:)\S{1,300}@|(://[^/\s:@]{0,100}:)[^/\s]{1,300}@")
 SCHEME = re.compile(r"(?i)\b((?:bearer|basic)\s+)[\w.~+/=-]{8,}")
 NAMED = re.compile(r"""(?i)((?<![\w-])[\w-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|access[_-]?key|private[_-]?key|парол\w{0,5}|токен\w{0,5})(?:[_-]\w{1,20}){0,3}\\?["']?"""
                    r"""\s{0,5}(?:is\s{0,5}[:=]?\s{1,5}|[:=]\s{0,5}))(\\?"[^"]*"\S*|\\?'[^']*'\S*|\S+)""")
 
 
 def mask(text: str) -> str:
-    return NAMED.sub(r"\1***", SCHEME.sub(r"\1***", IN_LINK.sub(r"\1***@", SECRET.sub("***", text))))
+    return NAMED.sub(r"\1***", SCHEME.sub(r"\1***", IN_LINK.sub(lambda m: (m[1] or m[2]) + "***@", SECRET.sub("***", text))))
 
 
 def plain(content: Any) -> str:

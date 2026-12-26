@@ -116,6 +116,9 @@ class ImportTests(Base):
                         self.assertNotIn("Qz7x", history.mask(line), line)
                 self.assertNotIn("Qz7x", history.mask(f'{name}{mark}"two words Qz7x"'))
 
+    def test_passwords_in_links(self):
+        for link in ("postgres://bob:a@Qz7x@db.example/shop", "https://bob:Qz7x@@host.example/", "postgres://bob:a/Qz7x@db.example/shop", "redis://:Qz7x@cache.example:6379/0"): self.assertNotIn("Qz7x", history.mask(f"see {link} now"), link)
+
     def test_whole_private_keys(self):
         dash, body = "-" * 5, "MIIEQz7x\nQz7x+/ab\n"
         for kind, head in (("RSA PRIVATE KEY", "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n"), ("OPENSSH PRIVATE KEY", ""), ("PGP PRIVATE KEY BLOCK", "Comment: a-b -- c\n\n")):
@@ -152,6 +155,16 @@ class ImportTests(Base):
     def test_forgotten_stays_forgotten_after_accounts_are_linked(self):
         self.chat("t", "telegram", *TEA, *KITE, user_id="7", chat_id="7", chat_type="dm"); self.go(); self.forget("surprise red kite", platform="telegram", user_id="7", chat_type="dm")
         (self.home / "klava-mind/people.json").write_text('{"telegram:user:7": "owner"}'); self.go(); self.assertEqual(set(self.firsts()), {TEA[0][1]})
+
+    def test_forgetting_a_turn_that_was_overtaken_by_the_next_message(self):
+        now = datetime.now(timezone.utc).timestamp(); p = self.provider("s1"); clock = mock.patch.object(KM, "now", side_effect=lambda: datetime.fromtimestamp(self.t, timezone.utc))
+        with clock:
+            self.t = now - 300; p.on_turn_start(1, KITE[0][1])
+            self.t = now - 200; p.on_turn_start(2, TEA[0][1])  # written while the first answer was still on its way
+            self.t = now - 190; p.sync_turn(KITE[0][1], KITE[1][1]); self.t = now - 100; p.sync_turn(TEA[0][1], TEA[1][1])
+        self.settle(p); p.shutdown(); self.forget("surprise red kite")
+        self.chat("s1", "cli", (*KITE[0], {"timestamp": now - 299.5}), (*KITE[1], {"timestamp": now - 190}), (*TEA[0], {"timestamp": now - 200.2}), (*TEA[1], {"timestamp": now - 100})); self.go()
+        self.assertEqual(self.firsts(), [TEA[0][1]])
 
     def test_what_is_remembered_about_forgetting_has_no_words(self):
         self.chat("s1", "cli", *KITE); self.go(); self.forget("surprise red kite"); raw = b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())
