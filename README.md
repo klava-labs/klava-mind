@@ -30,6 +30,16 @@ Restart Hermes. The first start downloads the search model, about 475 MB, from h
 
 Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.com/klava-labs/klava-mind/tree/v0.1.0) tag: same memory, older plugin interface.
 
+## Bring your old conversations
+
+```bash
+hermes klava-mind import
+```
+
+It counts what it found and asks before it starts. Everyone who wrote to your agent gets only their own conversations back, group chats stay with their group, and when it is unclear who was writing, the conversation does not go into anyone's personal memory. Scheduled jobs and subagents are skipped.
+
+You can stop and go on later, and running it again adds nothing twice. Search by words works at once. Preparing search by meaning takes up to two minutes per thousand turns on an M4 Mac, longer on a small server.
+
 ## How well does it find things
 
 [LongMemEval](https://arxiv.org/abs/2410.10813) hides the answer to a question in about 48 past conversations. This table asks one thing: are the conversations with the answer among the first five found? 470 questions, no language model involved.
@@ -86,15 +96,15 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 ## Your data
 
 - Everything is in `klava-mind/` inside your Hermes home. On Linux and macOS the folder is readable only by you. On Windows it relies on the permissions of your user profile. It is not encrypted
+- `import` reads Hermes's own history file, `state.db`, and never writes to it. Hermes offers no public way for a memory plugin to do this, so if the format changes, the command stops and says so
 - Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
 - `klava_mind_forget` erases the text and its search entries from the file. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it
-- Conversations are saved in full. If you paste a password into a chat, it is in that file until you forget it
+- Conversations are saved in full. Common shapes of keys and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you forget it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already
 - To start over, stop Hermes and delete the folder
 
 ## Limits
 
-- It starts empty and does not import old sessions yet
 - It returns what was said, not what is true now. When a decision changed, both turns can come back, with their dates
 - The search model takes about 300 MB of memory while Hermes runs
 - Word forms are handled for English and Russian. Search by meaning covers more languages, but we did not measure them

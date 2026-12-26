@@ -1,0 +1,143 @@
+"""Bringing in the conversations people had before the plugin. All people, chats and texts here are invented."""
+import importlib
+import json
+import sqlite3
+import unittest
+from unittest import mock
+
+from test_klava_mind import KM, Base
+
+history = importlib.import_module(KM.__name__ + ".history")
+DAY, MAY = 86400.0, 1778760000.0  # 14 May 2026, 12:00 UTC
+SESSIONS = "id text primary key, source text, user_id text, chat_id text, chat_type text, session_key text, parent_session_id text, end_reason text, model_config text"
+MESSAGES = ("id integer primary key autoincrement, session_id text, role text, content text, timestamp real, active integer default 1, compacted integer default 0, "
+            "observed integer default 0, _compressed_summary integer default 0, display_kind text")
+TEA = ("user", "Which tea did we pick for the office?"), ("assistant", "You picked the smoky one from the corner shop.")
+KITE = ("user", "My private surprise for Robin is a red kite"), ("assistant", "I will not tell anyone.")
+
+
+class ImportTests(Base):
+    def setUp(self):
+        super().setUp(); KM._embedders[self.home / "klava-mind" / "model"] = self.model
+        self.con = sqlite3.connect(self.home / "state.db"); self.addCleanup(self.con.close)
+        self.con.executescript(f"create table sessions({SESSIONS}); create table messages({MESSAGES});")
+
+    def chat(self, sid, source, *rows, at=MAY, **who):
+        """rows: (role, text) or (role, text, {column: value}), a minute apart"""
+        who = {"id": sid, "source": source, **who}
+        self.con.execute(f"insert into sessions({','.join(who)}) values({','.join('?' * len(who))})", tuple(who.values()))
+        for n, (role, text, *extra) in enumerate(rows):
+            m = {"session_id": sid, "role": role, "content": text, "timestamp": at + 60 * n, **(extra[0] if extra else {})}
+            self.con.execute(f"insert into messages({','.join(m)}) values({','.join('?' * len(m))})", tuple(m.values()))
+        self.con.commit()
+
+    def go(self, **kw):
+        self.said = []; return history.run(self.home, self.model, say=self.said.append, agree=lambda question: kw.get("yes", True))
+
+    def memory(self):
+        store = KM.Store(self.home / "klava-mind" / "memory.sqlite"); self.addCleanup(store.close)
+        return store.con().execute("select person, session, at, text from turns order by at, id").fetchall()
+
+    def firsts(self, person=None): return [t.split("\n")[0] for p, _, _, t in self.memory() if person in (None, p)]
+
+    def test_old_conversation_is_found_with_its_own_date(self):
+        self.chat("s1", "cli", *TEA); self.assertEqual(self.go(), 0)
+        self.assertEqual(self.memory(), [("owner", "s1", "2026-05-14T12:00:00+00:00", "Which tea did we pick for the office?\nYou picked the smoky one from the corner shop.")])
+        self.assertIn("smoky", self.provider("new").handle_tool_call("klava_mind_recall", {"query": "which tea for the office"}))
+
+    # -- whose conversation it is -------------------------------------------------
+
+    def test_everyone_gets_only_their_own(self):
+        self.chat("c", "cli", *TEA); self.chat("t1", "telegram", *KITE, user_id="7", chat_id="7", chat_type="dm")
+        self.chat("t2", "telegram", ("user", "What is my sister planning for me this week"), ("assistant", "I cannot say."), user_id="8", chat_id="8", chat_type="dm"); self.go()
+        self.assertEqual(self.firsts("owner"), [TEA[0][1]]); self.assertEqual(self.firsts("telegram:user:7"), [KITE[0][1]]); self.assertEqual(len(self.firsts("telegram:user:8")), 1)
+        robin = self.provider("new", platform="telegram", user_id="8", chat_type="dm")
+        self.assertNotIn("kite", robin.handle_tool_call("klava_mind_recall", {"query": "private surprise red kite for Robin"}))
+
+    def test_group_talk_stays_in_the_group(self):
+        self.chat("g", "telegram", *KITE, user_id="7", chat_id="-100", chat_type="group"); self.go(); self.assertEqual({p for p, *_ in self.memory()}, {"telegram:chat:-100"})
+
+    def test_unclear_owner_is_never_a_person(self):
+        self.chat("a", "telegram", *KITE); self.chat("b", "telegram", *KITE, user_id="7"); self.chat("c", "telegram", *KITE, user_id="7", chat_id="9"); self.chat("d", "slack", *KITE, chat_id="C1"); self.chat("e", "somethingnew", *KITE); self.go()
+        people = {p for p, *_ in self.memory()}; self.assertNotIn("owner", people); self.assertFalse([p for p in people if ":user:" in p], people)
+
+    def test_the_same_rule_as_for_live_messages(self):
+        for n, who in enumerate(({"user_id": "7", "chat_id": "7", "chat_type": "dm"}, {"user_id": "7", "chat_id": "-1", "chat_type": "group"}, {"chat_id": "5"}, {"user_id": "7", "chat_id": "7"})):
+            self.chat(f"s{n}", "telegram", *KITE, at=MAY + n * DAY, **who); live = KM.person_key(f"s{n}", platform="telegram", **who)
+            self.go(); self.assertEqual(self.memory()[-1][0], live)
+
+    def test_linked_account_goes_to_the_same_memory(self):
+        (self.home / "klava-mind").mkdir(); (self.home / "klava-mind/people.json").write_text('{"telegram:user:7": "owner"}')
+        self.chat("t", "telegram", *KITE, user_id="7", chat_id="7", chat_type="dm"); self.go(); self.assertEqual({p for p, *_ in self.memory()}, {"owner"})
+
+    def test_machines_are_not_people(self):
+        for s in ("cron", "webhook", "tool", "oneshot", "kanban", "subagent"): self.chat(s, s, *TEA)
+        self.chat("child", "cli", *TEA, parent_session_id="cron", model_config=json.dumps({"_delegate_from": "cron"})); self.go(); self.assertEqual(self.memory(), [])
+
+    # -- what is worth keeping ----------------------------------------------------
+
+    def test_only_the_question_and_the_final_reply_are_kept(self):
+        self.chat("s1", "cli", ("system", "You are an agent"), ("user", "Find the train to the lake on Friday"), ("assistant", "Let me look."), ("tool", "RAW TIMETABLE DUMP"), ("assistant", None),
+                  ("assistant", "It leaves at nine from platform two."), ("user", "ok"), ("assistant", "Great. Anything else?")); self.go()
+        self.assertEqual([t for *_, t in self.memory()], ["Find the train to the lake on Friday\nIt leaves at nine from platform two."])
+
+    def test_what_nobody_said_to_the_agent_is_left_out(self):
+        self.chat("s1", "cli", ("user", "This message was taken back by the person", {"active": 0}), ("assistant", "A reply that was taken back too.", {"active": 0}), ("user", "A summary written by the machine itself", {"_compressed_summary": 1}),
+                  ("user", "Overheard in the group, not for the agent", {"observed": 1}), ("user", "A notice that Hermes showed on its own", {"display_kind": "notice"}), *TEA, ("user", "Folded away by an in-place compaction but really said", {"active": 0, "compacted": 1}), ("assistant", "Yes, said.", {"active": 0, "compacted": 1}))
+        self.go(); self.assertEqual(self.firsts(), [TEA[0][1], "Folded away by an in-place compaction but really said"])
+
+    def test_text_next_to_a_picture_is_kept_without_the_picture(self):
+        self.chat("s1", "cli", ("user", "\0json:" + json.dumps([{"type": "text", "text": "What kind of mushroom is this one?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJDREVG"}}])), ("assistant", "A chanterelle, most likely."))
+        self.go(); self.assertEqual(self.firsts(), ["What kind of mushroom is this one?"]); self.assertNotIn("QUJDREVG", self.memory()[0][3])
+
+    def test_keys_and_passwords_are_masked(self):
+        fakes = ["sk-" + "ant-api03-" + "Ab3" * 20, "gh" + "p_" + "A1b2" * 9, "1234567890:" + "AA" + "Hx" * 18, "hunter2hunter2"]
+        for n, f in enumerate(fakes): self.chat(f"s{n}", "cli", ("user", f"Please remember for the demo that password: {f}" if "hunter" in f else f"Use this one for the demo server {f} today"), ("assistant", f"Saved: password={f}" if "hunter" in f else f"I will use {f} then."))
+        self.go(); self.assertEqual(len(self.memory()), 4); raw = b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())
+        for f in fakes: self.assertNotIn(f.encode(), raw, f[:6])
+
+    # -- running it more than once ------------------------------------------------
+
+    def test_second_run_adds_nothing(self):
+        self.chat("s1", "cli", *TEA, ("user", "Remember that the spare key is under the blue pot")); self.go(); self.go(); self.assertEqual(len(self.memory()), 2)
+
+    def test_turn_already_saved_live_is_not_doubled(self):
+        p = self.provider("s1"); p.sync_turn(TEA[0][1], TEA[1][1] + " (sent)"); self.settle(p); p.shutdown(); self.chat("s1", "cli", *TEA); self.go(); self.assertEqual(len(self.memory()), 1)
+
+    def test_compressed_conversation_is_read_whole_and_once(self):
+        again = ("user", "And which biscuits go with that tea?"), ("assistant", "The ginger ones, two boxes.")
+        self.chat("a", "cli", *TEA, *again, end_reason="compression"); self.chat("b", "cli", *again, ("user", "Who waters the plants on Monday?"), ("assistant", "Sam does, before lunch."), parent_session_id="a", at=MAY + DAY)
+        self.go(); self.assertEqual(self.firsts(), [TEA[0][1], again[0][1], "Who waters the plants on Monday?"])
+
+    def test_same_question_in_another_conversation_is_another_memory(self):
+        self.chat("s1", "cli", *TEA); self.chat("s2", "cli", *TEA, at=MAY + DAY, parent_session_id="s1"); self.go(); self.assertEqual(len(self.memory()), 2)
+
+    def test_interrupted_import_finishes_next_time(self):
+        for n in range(40): self.chat(f"s{n}", "cli", ("user", f"Note number {n} about the garden shed"), ("assistant", "Noted, thank you."), at=MAY + n)
+        add, left = KM.Store.add, iter(range(10))
+        def tired(*a, **k):
+            if next(left, None) is None: raise KeyboardInterrupt
+            return add(*a, **k)
+        with mock.patch.object(KM.Store, "add", tired): self.assertNotEqual(self.go(), 0)
+        self.assertEqual(len(self.memory()), 10); self.assertEqual(self.go(), 0); self.assertEqual(len(self.memory()), 40)
+        store = KM.Store(self.home / "klava-mind" / "memory.sqlite"); self.addCleanup(store.close); self.assertEqual(store.pending(), 0)
+
+    # -- manners ------------------------------------------------------------------
+
+    def test_nothing_happens_without_a_yes(self):
+        self.chat("s1", "cli", *TEA); self.go(yes=False); self.assertFalse((self.home / "klava-mind" / "memory.sqlite").exists())
+
+    def test_it_tells_counts_and_never_names_or_quotes(self):
+        self.chat("s1", "cli", *TEA); self.chat("t", "telegram", *KITE, user_id="778899", chat_id="778899", chat_type="dm"); self.go(); said = " ".join(self.said); self.assertIn("2", said)
+        for word in ("smoky", "tea", "kite", "Robin", "778899"): self.assertNotIn(word, said)
+
+    def test_hermes_history_is_not_changed(self):
+        self.chat("s1", "cli", *TEA); self.con.close(); before = (self.home / "state.db").read_bytes(); self.go(); self.assertEqual((self.home / "state.db").read_bytes(), before)
+
+    def test_unknown_or_missing_history_is_refused(self):
+        self.con.execute("alter table sessions drop column chat_type"); self.con.commit(); self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "klava-mind" / "memory.sqlite").exists())
+        self.con.close(); (self.home / "state.db").unlink(); self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "state.db").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

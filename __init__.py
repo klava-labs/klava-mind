@@ -14,6 +14,7 @@ from hermes_sdk.memory import is_trivial_prompt
 from hermes_sdk.providers import MemoryProvider
 
 from .embed import Embedder
+from .people import linked, person_key, worth_keeping
 from .search import Hit, Searcher
 from .store import Store, view
 
@@ -21,8 +22,6 @@ log = logging.getLogger("klava_mind")
 WAIT = 2.5           # seconds a reply may wait for memory
 SURE, AGREED = 0.86, 0.84  # similarity that counts on its own / together with the keyword search
 SHOWN = 3
-LOCAL = {"cli", "tui", "gui", "desktop", "acp"}  # the person at this machine
-PRIVATE = {"dm", "private", "direct"}
 _embedders: dict[Path, Embedder] = {}  # the model is the same for every profile that keeps it in one place
 _embedders_lock = threading.Lock()
 
@@ -39,20 +38,6 @@ FORGET = {
     "description": "Delete remembered turns for good, by the ids klava_mind_recall returned. Only when the person asks to forget something.",
     "parameters": {"type": "object", "required": ["ids"], "properties": {"ids": {"type": "array", "items": {"type": "integer"}, "maxItems": 50}}},
 }
-
-
-def person_key(session_id: str = "", **kw: Any) -> str:
-    """Whose memory this is. Unless it is certain who is writing, and in private, the memory is not a person's."""
-    user, chat = kw.get("user_id") or kw.get("user_id_alt"), kw.get("chat_id")
-    remote = bool(user or chat or kw.get("gateway_session_key") or str(kw.get("chat_type") or "dm") not in PRIVATE)
-    platform = str(kw.get("platform") or ("unknown" if remote else "cli"))
-    if platform in LOCAL and not remote:
-        return "owner"
-    if user and (str(kw.get("chat_type") or "") in PRIVATE or (not kw.get("chat_type") and str(chat) == str(user))):
-        return f"{platform}:user:{user}"
-    if chat := chat or kw.get("gateway_session_key"):
-        return f"{platform}:chat:{chat}"
-    return f"{platform}:session:{session_id}"
 
 
 class KlavaMind(MemoryProvider):
@@ -84,7 +69,7 @@ class KlavaMind(MemoryProvider):
 
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         home = Path(kwargs["hermes_home"]) / "klava-mind"
-        self._session, self._person = session_id, self._linked(home, person_key(session_id, **kwargs))
+        self._session, self._person = session_id, linked(home, person_key(session_id, **kwargs))
         self._writes = str(kwargs.get("agent_context") or "primary") == "primary"
         self._store = Store(home / "memory.sqlite")
         with _embedders_lock:
@@ -93,12 +78,6 @@ class KlavaMind(MemoryProvider):
         self._worker = threading.Thread(target=self._work, name="klava-mind", daemon=True)
         self._worker.start()
         self._jobs.put(True)  # load the model and finish what an earlier run left without vectors
-
-    @staticmethod
-    def _linked(home: Path, key: str) -> str:
-        """people.json maps accounts to one person: {"telegram:user:123": "owner"}. Unlisted accounts stay apart."""
-        path = home / "people.json"
-        return str(json.loads(path.read_text("utf-8")).get(key, key)) if path.exists() else key
 
     def _work(self) -> None:
         while self._jobs.get():
@@ -111,9 +90,9 @@ class KlavaMind(MemoryProvider):
     # -- writing --------------------------------------------------------------
 
     def sync_turn(self, user_content: str, assistant_content: str, *, session_id: str = "", messages: Any = None) -> None:
-        text = f"{user_content or ''}\n{assistant_content or ''}".strip()
-        if self._writes and self._store and len(text) >= 25 and not (is_trivial_prompt(user_content) and len(text) < 200):
-            self._store.add(self._person, session_id or self._session, text)
+        user, reply = (user_content or "").strip(), (assistant_content or "").strip()
+        if self._writes and self._store and worth_keeping(user, reply):
+            self._store.add(self._person, session_id or self._session, f"{user}\n{reply}".strip())
             self._jobs.put(True)
 
     def on_session_switch(self, new_session_id: str, **kwargs: Any) -> None:

@@ -18,6 +18,7 @@ create table if not exists turns(
     id integer primary key autoincrement, person text not null, session text not null, at text not null,
     text text not null, head_vec blob, full_vec blob);
 create index if not exists turns_person on turns(person, id);
+create index if not exists turns_session on turns(session);
 create virtual table if not exists head_words using fts5(stems, content='', contentless_delete=1);
 create virtual table if not exists full_words using fts5(stems, content='', contentless_delete=1);
 create table if not exists state(one integer primary key check(one=1), version integer not null);
@@ -62,7 +63,15 @@ class Store:
             self._changed(con)
         return int(i or 0)
 
-    def embed_pending(self, embedder, batch: int = 32) -> int:
+    def has(self, person: str, sessions: tuple[str, ...], opening: str) -> bool:
+        """Is a turn that starts with these words already kept for one of these sessions?"""
+        return self.con().execute(f"select 1 from turns where session in ({','.join('?' * len(sessions))}) and person=? and (text=? or substr(text, 1, ?)=?)",
+                                  (*sessions, person, opening, len(opening) + 1, opening + "\n")).fetchone() is not None
+
+    def pending(self) -> int:
+        return self.con().execute("select count(*) from turns where full_vec is null").fetchone()[0]
+
+    def embed_pending(self, embedder, batch: int = 32, each=lambda done: None) -> int:
         """Vectors come after the write, so a slow model never delays or loses a turn."""
         done = 0
         while rows := self.con().execute("select id, text from turns where full_vec is null limit ?", (batch,)).fetchall():
@@ -72,6 +81,7 @@ class Store:
                                 [(vecs[n].tobytes(), vecs[len(rows) + n].tobytes(), i) for n, (i, _) in enumerate(rows)])
                 self._changed(con)
             done += len(rows)
+            each(done)
         return done
 
     def forget(self, person: str, ids: list[int]) -> int:
