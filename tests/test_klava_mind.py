@@ -133,6 +133,8 @@ class ProviderTests(Base):
         self.assertEqual(k(platform="cli"), "owner"); self.assertEqual(k(platform="telegram", user_id="1", chat_type="dm"), "telegram:user:1")
         self.assertEqual(k(platform="telegram", user_id="1", chat_id="1"), "telegram:user:1"); self.assertEqual(k(platform="slack", user_id="1", chat_id="9"), "slack:chat:9")
         self.assertEqual(k(platform="slack", user_id="1", chat_type="channel", chat_id="9"), "slack:chat:9"); self.assertEqual(k(platform="webhook"), "webhook:session:sess")
+        for kw in ({"chat_id": "9"}, {"chat_type": "group"}, {"gateway_session_key": "x"}, {"user_id": "5"}, {"platform": "cli", "chat_id": "9"}, {"platform": "gui", "chat_type": "channel"}):
+            self.assertNotEqual(k(**kw), "owner", kw)
 
     def test_linked_accounts_share_one_memory(self):
         (self.home / "klava-mind").mkdir(); (self.home / "klava-mind/people.json").write_text('{"telegram:user:1": "owner"}')

@@ -12,7 +12,7 @@ Klava Mind        [2026-05-14] The accountant is Marta, she only answers before 
 
 - **Local.** One SQLite file and one small model on your CPU. No server, no API key, no telemetry
 - **No extra model calls.** Remembering and searching cost no tokens. Only the text it finds goes into the prompt
-- **Understands time.** "Ten days ago", "last month", "in August", "в прошлую пятницу"
+- **Understands time.** "Ten days ago", "last month", "in August", in English and Russian
 - **Keeps people apart.** Everyone who writes to your agent has their own memory. A group chat has a separate one, so nothing said in private surfaces there
 - **Quiet.** It offers a memory only when it is close enough, and says nothing on "ok" and "thanks"
 - **Forgets for real.** Ask it to forget something and the text is deleted, together with its search entries
@@ -26,7 +26,7 @@ hermes plugins install jaksoncompany888-stack/klava-mind
 hermes config set memory.provider klava-mind
 ```
 
-Restart Hermes. The first start downloads the search model, about 490 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, and turns are already being saved.
+Restart Hermes. The first start downloads the search model, about 475 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, and turns are already being saved.
 
 Needs Hermes 0.23 or newer. Tested on 0.23.3 and 1.1.1.
 
@@ -45,21 +45,34 @@ Needs Hermes 0.23 or newer. Tested on 0.23.3 and 1.1.1.
 
 Uteke, agentmemory and gbrain are scored from the per-question results those projects published. MemPalace is a recount [published by Uteke](https://github.com/codecoradev/uteke#benchmarks).
 
-@@QA@@
+### And do the answers come out right
+
+100 random questions from the same set. One model (gpt-5.6-luna) answered from what each memory had found, and one judge marked every answer.
+
+| | right answers | tokens read per question |
+|---|---:|---:|
+| Maasv | 96 | 3,900 |
+| **Klava Mind, 20 turns** | **94** | 8,200 |
+| Hindsight | 94 | 43,300 |
+| CPersona | 93 | 4,300 |
+| ThreadAtlas | 91 | 4,200 |
+| **Klava Mind, 9 turns** | **90** | 4,000 |
+
+The other systems are represented by the search results they published for this benchmark. Mem0 published answers instead, written by GPT-5: our judge gave them 94. On 100 questions these differences are within chance. Read it as "on par", not as a ranking.
 
 **Read these numbers with care**
 
-- Two settings were chosen on 100 of the 470 questions. On the 370 it had not seen, the result is 98.6% and 90.8%
+- The weight of dates was chosen on 100 of the 470 questions. On the other 370 the result is 98.6% and 90.8%. The rest of the ranking was tuned earlier on our own conversations
 - LongMemEval is in English and synthetic. Your conversations are neither
 - A difference of two or three points between systems can be chance
 
-The rankings are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row in a second, `run` does the whole search again.
+The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row in a second, `run` does the whole search again.
 
 ## How it works
 
 Every turn, your message with the reply, is saved at once as plain text. A background thread then gives it two vectors, one for its opening and one for the whole.
 
-A question is compared with each turn in four ways: opening and whole, by meaning and by words. The four scores are put on one scale and added up. If the question names a time, turns from those days move up. Several turns of the same conversation count less and less, so one long chat cannot fill the answer.
+A question is compared with each turn in four ways: opening and whole, by meaning and by words. The four scores are put on one scale and added up. If the question names a time, turns from those days move up.
 
 At most three turns are offered on their own. For more, the agent calls `klava_mind_recall`.
 
@@ -72,8 +85,9 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 
 ## Your data
 
-- Everything is in `klava-mind/` inside your Hermes home. `memory.sqlite` is readable only by you, but it is not encrypted
+- Everything is in `klava-mind/` inside your Hermes home. The folder is readable only by you, but it is not encrypted
 - Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
+- `klava_mind_forget` erases the text and its search entries from the file. Your backups and Hermes's own session history are separate
 - Conversations are saved in full. If you paste a password into a chat, it is in that file until you forget it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already
 - To start over, stop Hermes and delete the folder
@@ -82,7 +96,7 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 
 - It starts empty and does not import old sessions yet
 - It returns what was said, not what is true now. When a decision changed, both turns can come back, with their dates
-- The model takes about 500 MB of memory while Hermes runs
+- The search model takes about 300 MB of memory while Hermes runs
 - Word forms are handled for English and Russian. Search by meaning covers more languages, but we did not measure them
 
 ## Tests

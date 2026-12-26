@@ -18,9 +18,11 @@ RANKINGS = HERE / "rankings.jsonl"
 
 
 def score(rows):
+    """Conversations in the order their best turn was found. any: one with evidence is there, all: every one is."""
+    first = lambda r, k: set(list(dict.fromkeys(r["turns"]))[:k])  # noqa: E731
     for title, group in [("all", rows), *((t, [r for r in rows if r["type"] == t]) for t in sorted({r["type"] for r in rows}))]:
-        cells = [f"{name}@{k} {100 * sum(test(r, k) for r in group) / len(group):5.1f}" for k in (5, 10)
-                 for name, test in (("any", lambda r, k: bool(set(r["turns"][:k]) & set(r["gold"]))), ("all", lambda r, k: set(r["gold"]) <= set(r["turns"][:k])))]
+        cells = [f"{name}@{k} {100 * sum(test(first(r, k), set(r['gold'])) for r in group) / len(group):5.1f}" for k in (5, 10)
+                 for name, test in (("any", lambda got, gold: bool(got & gold)), ("all", lambda got, gold: gold <= got))]
         print(f"{title:28}{len(group):4}  " + "  ".join(cells))
 
 
@@ -40,7 +42,7 @@ def run(dataset, model_dir, count=None):
                     if len(text := "\n".join(t["content"] for t in turns[i:i + 2]).strip()) >= 25:
                         s.add("exam", sid, text, at)
             s.embed_pending(model)
-            hits = search.Searcher(s, model).search(q["question"], "exam", 10, now=when(q["question_date"]))
+            hits = search.Searcher(s, model).search(q["question"], "exam", 30, now=when(q["question_date"]))
             rows.append({"id": q["question_id"], "type": q["question_type"], "gold": q["answer_session_ids"], "turns": [h.session for h in hits]})
             s.close()
         print(len(rows), rows[-1]["id"], flush=True)
