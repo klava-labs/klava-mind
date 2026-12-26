@@ -1,0 +1,108 @@
+"""Everything Klava Mind keeps: one SQLite file with the turns, two word indexes and the vectors."""
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from .words import stems
+
+HEAD = 700  # characters of a turn that work as its card
+SCHEMA = """
+create table if not exists turns(
+    id integer primary key, person text not null, session text not null, at text not null,
+    text text not null, head_vec blob, full_vec blob);
+create index if not exists turns_person on turns(person, id);
+create virtual table if not exists head_words using fts5(stems, content='', contentless_delete=1);
+create virtual table if not exists full_words using fts5(stems, content='', contentless_delete=1);
+"""
+
+
+def head_of(text: str) -> tuple[str, str]:
+    """(words to index, text to embed) of a turn's card: its first line and its opening."""
+    title, opening = " ".join(text.split("\n", 1)[0].split())[:90], " ".join(text.split())[:HEAD]
+    return title + "\n" + opening, (title + "\n" + opening)[:2000]
+
+
+class Store:
+    """Connections are per thread, writes are serialized: Hermes calls a provider from several threads."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._local, self._write, self._all = threading.local(), threading.Lock(), []
+        self.version = 0
+        con = self.con()
+        con.executescript(SCHEMA)
+        self.path.chmod(0o600)
+
+    def con(self) -> sqlite3.Connection:
+        con = getattr(self._local, "con", None)
+        if con is None:
+            con = self._local.con = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+            con.execute("pragma journal_mode=wal")
+            self._all.append(con)
+        return con
+
+    def add(self, person: str, session: str, text: str, at: datetime | None = None) -> int:
+        at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self._write, self.con() as con:
+            i = con.execute("insert into turns(person, session, at, text) values(?,?,?,?)",
+                            (person, session, at.isoformat(timespec="seconds"), text)).lastrowid
+            con.execute("insert into head_words(rowid, stems) values(?,?)", (i, stems(head_of(text)[0])))
+            con.execute("insert into full_words(rowid, stems) values(?,?)", (i, stems(text)))
+            self.version += 1
+        return int(i or 0)
+
+    def embed_pending(self, embedder, batch: int = 32) -> int:
+        """Vectors come after the write, so a slow model never delays or loses a turn."""
+        done = 0
+        while rows := self.con().execute("select id, text from turns where full_vec is null limit ?", (batch,)).fetchall():
+            vecs = embedder.passages([head_of(t)[1] for _, t in rows] + [t for _, t in rows])
+            with self._write, self.con() as con:
+                con.executemany("update turns set head_vec=?, full_vec=? where id=?",
+                                [(vecs[n].tobytes(), vecs[len(rows) + n].tobytes(), i) for n, (i, _) in enumerate(rows)])
+                self.version += 1
+            done += len(rows)
+        return done
+
+    def forget(self, person: str, ids: list[int]) -> int:
+        """Delete turns for good, text and indexes together. Only the person's own."""
+        n = 0
+        with self._write, self.con() as con:
+            for i in ids:
+                if con.execute("delete from turns where id=? and person=?", (int(i), person)).rowcount:
+                    con.execute("delete from head_words where rowid=?", (int(i),))
+                    con.execute("delete from full_words where rowid=?", (int(i),))
+                    n += 1
+            self.version += 1
+        return n
+
+    def words(self, table: str, query: str) -> dict[int, float]:
+        assert table in ("head_words", "full_words")
+        if not query:
+            return {}
+        return dict(self.con().execute(f"select rowid, -bm25({table}) from {table} where {table} match ?", (query,)))
+
+    def vectors(self, person: str) -> tuple[np.ndarray, list[str], list[str], np.ndarray, np.ndarray]:
+        rows = self.con().execute("select id, session, at, head_vec, full_vec from turns where person=? order by id", (person,)).fetchall()
+        blank = np.zeros(384, np.float32)
+        mat = lambda k: np.vstack([np.frombuffer(r[k], np.float32) if r[k] else blank for r in rows]) if rows else np.zeros((0, 384), np.float32)  # noqa: E731
+        return np.array([r[0] for r in rows], np.int64), [r[1] for r in rows], [r[2] for r in rows], mat(3), mat(4)
+
+    def texts(self, ids: list[int]) -> dict[int, str]:
+        return dict(self.con().execute(f"select id, text from turns where id in ({','.join('?' * len(ids))})", ids)) if ids else {}
+
+    def close(self) -> None:
+        for con in self._all:
+            con.close()
+
+
+def view(text: str, head: int = 1900, tail: int = 500) -> str:
+    """A turn short enough to show: long answers keep their beginning and end."""
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text if len(text) <= head + tail else text[:head] + "\n[…]\n" + text[-tail:]

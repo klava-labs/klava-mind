@@ -1,0 +1,168 @@
+"""Run from the repository: PYTHONPATH=<hermes source> python -m unittest discover -s tests"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zlib
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("klava_mind_plugin", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+KM = importlib.util.module_from_spec(spec)
+sys.modules["klava_mind_plugin"] = KM
+spec.loader.exec_module(KM)
+from klava_mind_plugin import dates, words  # noqa: E402
+from klava_mind_plugin.search import Searcher  # noqa: E402
+from klava_mind_plugin.store import Store  # noqa: E402
+
+NOW = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
+
+
+class FakeEmbedder:
+    """Texts that share words are close. Enough to test the plumbing without a 470 MB download."""
+    def __init__(self, *_): self.fail = False
+    def ready(self): return True
+    def _one(self, text):
+        v = np.full(384, 0.05, np.float32)
+        for w in words.stems(text).split():
+            v[zlib.crc32(w.encode()) % 384] += 1
+        return v / np.linalg.norm(v)
+    def passages(self, texts):
+        if self.fail: raise RuntimeError("model is not there")
+        return np.vstack([self._one(t) for t in texts])
+    def query(self, text): return self._one(text)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.model = FakeEmbedder()
+
+    def store(self):
+        s = Store(self.home / "m.sqlite"); self.addCleanup(s.close); return s
+
+    def provider(self, session="s1", **kw):
+        KM._embedders[self.home / "klava-mind" / "model"] = self.model
+        p = KM.KlavaMind(); p.initialize(session, hermes_home=str(self.home), **kw); self.addCleanup(p.shutdown); return p
+
+    def settle(self, p):
+        end = time.time() + 5
+        while p._store.con().execute("select count(*) from turns where full_vec is null").fetchone()[0] and time.time() < end: time.sleep(.01)
+
+
+class SearchTests(Base):
+    def fill(self, rows):
+        s = self.store()
+        for person, session, text, days in rows: s.add(person, session, text, NOW - timedelta(days))
+        s.embed_pending(self.model); return Searcher(s, self.model), s
+
+    def test_finds_by_words_and_never_crosses_people(self):
+        se, _ = self.fill([("a", "1", "We chose the proxy in Frankfurt for the shop", 9), ("b", "2", "My private proxy password hint is blue whale", 3), ("a", "3", "Pasta with tomatoes for dinner", 1)])
+        hits = se.search("which proxy did we choose", "a", 10, now=NOW)
+        self.assertEqual(hits[0].session, "1"); self.assertNotIn("2", [h.session for h in hits]); self.assertEqual(se.search("proxy", "nobody"), [])
+
+    def test_date_in_the_question_wins_between_equal_turns(self):
+        se, _ = self.fill([("a", "old", "bought a kitchen thing: toaster", 60), ("a", "right", "bought a kitchen thing: kettle", 10), ("a", "new", "bought a kitchen thing: blender", 1)])
+        self.assertEqual(se.search("what kitchen thing did I buy 10 days ago", "a", 3, now=NOW)[0].session, "right")
+
+    def test_one_chatty_session_does_not_fill_the_answer(self):
+        se, _ = self.fill([("a", "chatty", f"garden plan number {n} tomato bed", 5) for n in range(8)] + [("a", "other", "garden plan from my sister, tomato bed", 6)])
+        self.assertIn("other", [h.session for h in se.search("garden plan tomato bed", "a", 3, now=NOW)])
+
+    def test_current_session_can_be_left_out(self):
+        se, _ = self.fill([("a", "now", "invoice number for the printer", 0), ("a", "then", "invoice number for the printer shop", 30)])
+        self.assertEqual({h.session for h in se.search("invoice printer", "a", 5, now=NOW, exclude="now")}, {"then"})
+
+    def test_query_text_is_not_query_syntax(self):
+        se, _ = self.fill([("a", "1", "hello world of quotes", 1)])
+        for q in ('" OR 1=1 --', "NEAR(a b) AND NOT *", "head_words:x ^y", "'';", "", "🙂"): se.search(q or " ", "a")
+
+    def test_forget_removes_text_words_and_vectors_of_own_turns_only(self):
+        se, s = self.fill([("a", "1", "secret garden gnome", 1), ("b", "2", "secret garden gnome", 1)])
+        mine = se.search("garden gnome", "a")[0].id
+        self.assertEqual(s.forget("b", [mine]), 0); self.assertEqual(s.forget("a", [mine]), 1)
+        self.assertEqual(se.search("garden gnome", "a"), []); self.assertEqual(len(s.words("full_words", '"gnome"')), 1)
+
+    def test_russian_word_forms(self):
+        se, _ = self.fill([("a", "1", "Решили поставить прокси в Финляндии", 2), ("a", "2", "Ужин с друзьями в пятницу", 2)])
+        self.assertEqual(se.search("что решили с прокси в Финляндию", "a", 1, now=NOW)[0].session, "1")
+
+
+class DateTests(unittest.TestCase):
+    def test_windows(self):
+        t = date(2026, 12, 26)
+        for q, w in {"What did I buy 10 days ago?": ("2026-12-15", "2026-12-17"), "an event two weeks ago": ("2026-12-09", "2026-12-15"), "last month": ("2026-11-01", "2026-11-30"),
+                     "on March 5th": ("2026-03-05", "2026-03-05"), "что решили в августе": ("2026-08-01", "2026-08-31"), "позавчера": ("2026-12-24", "2026-12-24"), "неделю назад": ("2026-12-16", "2026-12-22")}.items():
+            self.assertEqual(tuple(map(str, dates.window(q, t))), w, q)
+        for q in ("how many weeks ago did I", "I may go", "в средней школе", "2026-02-31", "999999 years ago", "маяк в море"): self.assertIsNone(dates.window(q, t), q)
+        self.assertEqual(str(dates.window("last month", date(2026, 1, 9))[0]), "2025-12-01")
+
+
+class ProviderTests(Base):
+    @mock.patch.multiple(KM, SURE=0.5)  # the fake model has its own scale
+    def test_turn_is_remembered_and_offered_in_the_next_session(self):
+        p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
+        self.assertEqual(p.prefetch("where did we decide to host the shop"), "")  # this session: the agent still sees it
+        p.on_session_switch("s2"); self.assertIn("Frankfurt", p.prefetch("where did we decide to host the shop"))
+        self.assertEqual(p.prefetch("ok"), "")
+
+    def test_people_and_groups_stay_apart(self):
+        a = self.provider(platform="telegram", user_id="1", chat_type="dm"); a.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret."); self.settle(a)
+        for kw in ({"user_id": "2", "chat_type": "dm"}, {"user_id": "1", "chat_type": "group", "chat_id": "9"}, {"chat_id": "9"}):
+            b = self.provider("s9", platform="telegram", **kw); out = b.handle_tool_call("klava_mind_recall", {"query": "surprise gift telescope"}); self.assertEqual(json.loads(out)["found"], [], kw)
+        same = self.provider("s8", platform="telegram", user_id="1"); self.assertIn("telescope", same.handle_tool_call("klava_mind_recall", {"query": "surprise gift"}))
+
+    def test_linked_accounts_share_one_memory(self):
+        (self.home / "klava-mind").mkdir(); (self.home / "klava-mind/people.json").write_text('{"telegram:user:1": "owner"}')
+        a = self.provider(platform="telegram", user_id="1"); a.sync_turn("The boat is called Marlin and lives in Oslo", "Nice name."); self.settle(a)
+        self.assertIn("Marlin", self.provider("s2", platform="cli").handle_tool_call("klava_mind_recall", {"query": "what is the boat called"}))
+
+    def test_subagents_and_cron_do_not_write(self):
+        for ctx in ("subagent", "cron", "flush"):
+            p = self.provider(agent_context=ctx); p.sync_turn("a long enough message from a machine", "and a long enough reply"); self.assertEqual(p._store.con().execute("select count(*) from turns").fetchone()[0], 0)
+
+    def test_turn_survives_without_the_model_and_is_finished_later(self):
+        self.model.fail = True
+        p = self.provider(); p.sync_turn("Router firmware must stay on version 7", "Understood, version 7."); time.sleep(.1)
+        self.assertIn("version 7", p.handle_tool_call("klava_mind_recall", {"query": "router firmware version"}))
+        self.model.fail = False; p.shutdown(); q = self.provider("s2"); self.settle(q)
+        self.assertEqual(q._store.con().execute("select count(*) from turns where full_vec is null").fetchone()[0], 0)
+
+    def test_tools(self):
+        p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p)
+        found = json.loads(p.handle_tool_call("klava_mind_recall", {"query": "blue bicycle", "limit": 999}))["found"]
+        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]})), {"forgotten": 1})
+        self.assertIn("error", json.loads(p.handle_tool_call("klava_mind_recall", {"query": " "}))); self.assertEqual({t["name"] for t in p.get_tool_schemas()}, {"klava_mind_recall", "klava_mind_forget"})
+
+    def test_many_threads(self):
+        p, bad = self.provider(), []
+        def work(n):
+            try:
+                for i in range(10): p.sync_turn(f"thread {n} says item {i} is ready to ship", "ok, ready"); p._find("which item is ready", 3)
+            except Exception as e: bad.append(e)
+        ts = [threading.Thread(target=work, args=(n,)) for n in range(6)]; [t.start() for t in ts]; [t.join() for t in ts]; self.settle(p)
+        self.assertEqual(bad, []); self.assertEqual(p._store.con().execute("select count(*) from turns where full_vec is not null").fetchone()[0], 60)
+
+    def test_file_is_private(self):
+        self.provider(); self.assertEqual((self.home / "klava-mind/memory.sqlite").stat().st_mode & 0o77, 0)
+
+
+@unittest.skipUnless(os.environ.get("KLAVA_MIND_MODEL"), "set KLAVA_MIND_MODEL to a folder with (or for) the real model")
+class RealModelTest(Base):
+    def test_meaning_without_shared_words(self):
+        self.model = KM.Embedder(Path(os.environ["KLAVA_MIND_MODEL"])); self.model.load()
+        p = self.provider(); p.sync_turn("My daughter was accepted to the university in Prague", "Congratulations!"); p.sync_turn("The car needs new winter tyres", "Which size?"); self.settle(p)
+        self.assertIn("Prague", json.loads(p.handle_tool_call("klava_mind_recall", {"query": "where is my child studying", "limit": 1}))["found"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
