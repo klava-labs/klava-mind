@@ -14,7 +14,6 @@ from .words import match_query
 
 _NOW = re.compile(r"\b(сейчас|текущ|актуальн|последн|теперь|на данный момент|current|latest)\w*", re.I)
 DATE_BONUS = 1.0    # a turn from the days the question names; the views themselves add up to at most 4
-SAME_SESSION = 0.6  # each further turn of a conversation already shown counts for less
 
 
 @dataclass(frozen=True)
@@ -43,9 +42,8 @@ class Searcher:
 
     def _load(self, person: str) -> tuple:
         with self._lock:
-            hit = self._cache.get(person)
-            if hit is None or hit[0] != self.store.version:
-                version = self.store.version
+            hit, version = self._cache.get(person), self.store.version()
+            if hit is None or hit[0] != version:
                 ids, sessions, at, head, full = self.store.vectors(person)
                 days = np.array([datetime.fromisoformat(a).astimezone(self.zone).date().toordinal() for a in at], np.int64)
                 hit = self._cache[person] = (version, ids, sessions, at, days, head, full, {int(i): n for n, i in enumerate(ids)})
@@ -74,13 +72,6 @@ class Searcher:
             total = total + DATE_BONUS * ((days >= span[0].toordinal()) & (days <= span[1].toordinal()))
         elif _NOW.search(query):
             total = total * np.where(days >= days.max() - 30, 1.08, 1.0)
-        out: list[Hit] = []
-        seen: dict[str, int] = {}
-        order = [n for n in np.argsort(-(total + 1e-6 * near), kind="stable") if not exclude or sessions[n] != exclude][:max(k * 8, 40)]
-        while order and len(out) < k:
-            n = max(order, key=lambda m: total[m] * SAME_SESSION ** seen.get(sessions[m], 0))
-            order.remove(n)
-            seen[sessions[n]] = seen.get(sessions[n], 0) + 1
-            out.append(Hit(int(ids[n]), sessions[n], at[n], round(float(total[n]), 4), round(float(near[n]), 4),
-                           agree and n == int(np.argmax(near))))
-        return out
+        order = [n for n in np.argsort(-(total + 1e-6 * near), kind="stable") if not exclude or sessions[n] != exclude][:k]
+        return [Hit(int(ids[n]), sessions[n], at[n], round(float(total[n]), 4), round(float(near[n]), 4),
+                    agree and n == int(np.argmax(near))) for n in order]

@@ -11,4 +11,4 @@ provides_tools: [klava_mind_recall, klava_mind_forget]
 python_dependencies:
   - "numpy>=1.26,<3"
   - "onnxruntime>=1.20,<2"
-  - "tokenizers>=0.20,<1"
+  - "sentencepiece>=0.2,<0.3"

@@ -27,7 +27,7 @@ NOW = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
 
 
 class FakeEmbedder:
-    """Texts that share words are close. Enough to test the plumbing without a 470 MB download."""
+    """Texts that share words are close. Enough to test the plumbing without a model download."""
     def __init__(self, *_): self.fail = False
     def ready(self): return True
     def _one(self, text):
@@ -74,10 +74,6 @@ class SearchTests(Base):
         se, _ = self.fill([("a", "old", "bought a kitchen thing: toaster", 60), ("a", "right", "bought a kitchen thing: kettle", 10), ("a", "new", "bought a kitchen thing: blender", 1)])
         self.assertEqual(se.search("what kitchen thing did I buy 10 days ago", "a", 3, now=NOW)[0].session, "right")
 
-    def test_one_chatty_session_does_not_fill_the_answer(self):
-        se, _ = self.fill([("a", "chatty", f"garden plan number {n} tomato bed", 5) for n in range(8)] + [("a", "other", "garden plan from my sister, tomato bed", 6)])
-        self.assertIn("other", [h.session for h in se.search("garden plan tomato bed", "a", 3, now=NOW)])
-
     def test_current_session_can_be_left_out(self):
         se, _ = self.fill([("a", "now", "invoice number for the printer", 0), ("a", "then", "invoice number for the printer shop", 30)])
         self.assertEqual({h.session for h in se.search("invoice printer", "a", 5, now=NOW, exclude="now")}, {"then"})
@@ -89,8 +85,19 @@ class SearchTests(Base):
     def test_forget_removes_text_words_and_vectors_of_own_turns_only(self):
         se, s = self.fill([("a", "1", "secret garden gnome", 1), ("b", "2", "secret garden gnome", 1)])
         mine = se.search("garden gnome", "a")[0].id
-        self.assertEqual(s.forget("b", [mine]), 0); self.assertEqual(s.forget("a", [mine]), 1)
+        self.assertEqual(s.forget("b", [mine]), 0); self.assertEqual(s.texts("b", [mine]), {}); self.assertEqual(s.forget("a", [mine]), 1)
         self.assertEqual(se.search("garden gnome", "a"), []); self.assertEqual(len(s.words("full_words", '"gnome"')), 1)
+
+    def test_forgotten_words_are_gone_from_the_file_and_ids_are_not_reused(self):
+        s = self.store(); i = s.add("a", "1", "the passphrase is xylophonequartz"); s.embed_pending(self.model); s.forget("a", [i])
+        raw = b"".join(f.read_bytes() for f in self.home.iterdir())
+        self.assertNotIn(b"xylophonequartz", raw); self.assertNotIn(words.stem("xylophonequartz").encode(), raw)
+        self.assertGreater(s.add("b", "2", "something else entirely here"), i)
+
+    def test_another_session_sees_new_and_forgotten_turns(self):
+        se, s = self.fill([("a", "1", "the yellow submarine model kit", 1)]); se.search("yellow submarine", "a")
+        other = Store(self.home / "m.sqlite"); self.addCleanup(other.close); other.add("a", "2", "yellow submarine paint is in the drawer"); self.assertEqual(len(se.search("yellow submarine", "a")), 2)
+        other.forget("a", [1]); self.assertEqual([h.session for h in se.search("yellow submarine", "a")], ["2"])
 
     def test_russian_word_forms(self):
         se, _ = self.fill([("a", "1", "Решили поставить прокси в Финляндии", 2), ("a", "2", "Ужин с друзьями в пятницу", 2)])
@@ -119,11 +126,17 @@ class ProviderTests(Base):
         a = self.provider(platform="telegram", user_id="1", chat_type="dm"); a.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret."); self.settle(a)
         for kw in ({"user_id": "2", "chat_type": "dm"}, {"user_id": "1", "chat_type": "group", "chat_id": "9"}, {"chat_id": "9"}):
             b = self.provider("s9", platform="telegram", **kw); out = b.handle_tool_call("klava_mind_recall", {"query": "surprise gift telescope"}); self.assertEqual(json.loads(out)["found"], [], kw)
-        same = self.provider("s8", platform="telegram", user_id="1"); self.assertIn("telescope", same.handle_tool_call("klava_mind_recall", {"query": "surprise gift"}))
+        same = self.provider("s8", platform="telegram", user_id="1", chat_type="dm"); self.assertIn("telescope", same.handle_tool_call("klava_mind_recall", {"query": "surprise gift"}))
+
+    def test_unclear_identity_is_never_a_person(self):
+        k = lambda **kw: KM.person_key("sess", **kw)  # noqa: E731
+        self.assertEqual(k(platform="cli"), "owner"); self.assertEqual(k(platform="telegram", user_id="1", chat_type="dm"), "telegram:user:1")
+        self.assertEqual(k(platform="telegram", user_id="1", chat_id="1"), "telegram:user:1"); self.assertEqual(k(platform="slack", user_id="1", chat_id="9"), "slack:chat:9")
+        self.assertEqual(k(platform="slack", user_id="1", chat_type="channel", chat_id="9"), "slack:chat:9"); self.assertEqual(k(platform="webhook"), "webhook:session:sess")
 
     def test_linked_accounts_share_one_memory(self):
         (self.home / "klava-mind").mkdir(); (self.home / "klava-mind/people.json").write_text('{"telegram:user:1": "owner"}')
-        a = self.provider(platform="telegram", user_id="1"); a.sync_turn("The boat is called Marlin and lives in Oslo", "Nice name."); self.settle(a)
+        a = self.provider(platform="telegram", user_id="1", chat_type="dm"); a.sync_turn("The boat is called Marlin and lives in Oslo", "Nice name."); self.settle(a)
         self.assertIn("Marlin", self.provider("s2", platform="cli").handle_tool_call("klava_mind_recall", {"query": "what is the boat called"}))
 
     def test_subagents_and_cron_do_not_write(self):
@@ -153,7 +166,8 @@ class ProviderTests(Base):
         self.assertEqual(bad, []); self.assertEqual(p._store.con().execute("select count(*) from turns where full_vec is not null").fetchone()[0], 60)
 
     def test_file_is_private(self):
-        self.provider(); self.assertEqual((self.home / "klava-mind/memory.sqlite").stat().st_mode & 0o77, 0)
+        p = self.provider(); p.sync_turn("something private enough to matter", "yes")
+        for f in [self.home / "klava-mind", *(self.home / "klava-mind").iterdir()]: self.assertEqual(f.stat().st_mode & 0o77, 0, f)
 
 
 @unittest.skipUnless(os.environ.get("KLAVA_MIND_MODEL"), "set KLAVA_MIND_MODEL to a folder with (or for) the real model")

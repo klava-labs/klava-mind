@@ -1,6 +1,7 @@
 """Everything Klava Mind keeps: one SQLite file with the turns, two word indexes and the vectors."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import threading
@@ -14,11 +15,13 @@ from .words import stems
 HEAD = 700  # characters of a turn that work as its card
 SCHEMA = """
 create table if not exists turns(
-    id integer primary key, person text not null, session text not null, at text not null,
+    id integer primary key autoincrement, person text not null, session text not null, at text not null,
     text text not null, head_vec blob, full_vec blob);
 create index if not exists turns_person on turns(person, id);
 create virtual table if not exists head_words using fts5(stems, content='', contentless_delete=1);
 create virtual table if not exists full_words using fts5(stems, content='', contentless_delete=1);
+create table if not exists state(one integer primary key check(one=1), version integer not null);
+insert or ignore into state values(1, 0);
 """
 
 
@@ -34,17 +37,18 @@ class Store:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._local, self._write, self._all = threading.local(), threading.Lock(), []
-        self.version = 0
-        con = self.con()
-        con.executescript(SCHEMA)
+        self.path.parent.chmod(0o700)
+        os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # before SQLite: its -wal and -shm copy these rights
         self.path.chmod(0o600)
+        self._local, self._write, self._all = threading.local(), threading.Lock(), []
+        self.con().executescript(SCHEMA)
 
     def con(self) -> sqlite3.Connection:
         con = getattr(self._local, "con", None)
         if con is None:
             con = self._local.con = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
             con.execute("pragma journal_mode=wal")
+            con.execute("pragma secure_delete=on")
             self._all.append(con)
         return con
 
@@ -55,7 +59,7 @@ class Store:
                             (person, session, at.isoformat(timespec="seconds"), text)).lastrowid
             con.execute("insert into head_words(rowid, stems) values(?,?)", (i, stems(head_of(text)[0])))
             con.execute("insert into full_words(rowid, stems) values(?,?)", (i, stems(text)))
-            self.version += 1
+            self._changed(con)
         return int(i or 0)
 
     def embed_pending(self, embedder, batch: int = 32) -> int:
@@ -66,7 +70,7 @@ class Store:
             with self._write, self.con() as con:
                 con.executemany("update turns set head_vec=?, full_vec=? where id=?",
                                 [(vecs[n].tobytes(), vecs[len(rows) + n].tobytes(), i) for n, (i, _) in enumerate(rows)])
-                self.version += 1
+                self._changed(con)
             done += len(rows)
         return done
 
@@ -79,8 +83,19 @@ class Store:
                     con.execute("delete from head_words where rowid=?", (int(i),))
                     con.execute("delete from full_words where rowid=?", (int(i),))
                     n += 1
-            self.version += 1
+            for table in ("head_words", "full_words"):
+                con.execute(f"insert into {table}({table}) values('optimize')")  # rewrites the index without the deleted words
+            self._changed(con)
+        self.con().execute("pragma wal_checkpoint(truncate)").fetchall()
         return n
+
+    @staticmethod
+    def _changed(con: sqlite3.Connection) -> None:
+        con.execute("update state set version = version + 1")
+
+    def version(self) -> int:
+        """Grows with every write from any session or process: each session has its own Store on this file."""
+        return self.con().execute("select version from state").fetchone()[0]
 
     def words(self, table: str, query: str) -> dict[int, float]:
         assert table in ("head_words", "full_words")
@@ -94,8 +109,8 @@ class Store:
         mat = lambda k: np.vstack([np.frombuffer(r[k], np.float32) if r[k] else blank for r in rows]) if rows else np.zeros((0, 384), np.float32)  # noqa: E731
         return np.array([r[0] for r in rows], np.int64), [r[1] for r in rows], [r[2] for r in rows], mat(3), mat(4)
 
-    def texts(self, ids: list[int]) -> dict[int, str]:
-        return dict(self.con().execute(f"select id, text from turns where id in ({','.join('?' * len(ids))})", ids)) if ids else {}
+    def texts(self, person: str, ids: list[int]) -> dict[int, str]:
+        return dict(self.con().execute(f"select id, text from turns where person=? and id in ({','.join('?' * len(ids))})", (person, *ids)))
 
     def close(self) -> None:
         for con in self._all:
