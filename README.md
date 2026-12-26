@@ -85,9 +85,9 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 
 ## Your data
 
-- Everything is in `klava-mind/` inside your Hermes home. The folder is readable only by you, but it is not encrypted
+- Everything is in `klava-mind/` inside your Hermes home. On Linux and macOS the folder is readable only by you. On Windows it relies on the permissions of your user profile. It is not encrypted
 - Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
-- `klava_mind_forget` erases the text and its search entries from the file. Your backups and Hermes's own session history are separate
+- `klava_mind_forget` erases the text and its search entries from the file. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it
 - Conversations are saved in full. If you paste a password into a chat, it is in that file until you forget it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already
 - To start over, stop Hermes and delete the folder
