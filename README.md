@@ -22,13 +22,13 @@ It is the first part of Klava, a personal agent that has been running every day 
 ## Install
 
 ```bash
-hermes plugins install jaksoncompany888-stack/klava-mind
+hermes plugins install klava-agent/klava-mind
 hermes config set memory.provider klava-mind
 ```
 
 Restart Hermes. The first start downloads the search model, about 475 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, and turns are already being saved.
 
-Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.com/jaksoncompany888-stack/klava-mind/tree/v0.1.0) tag: same memory, older plugin interface.
+Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.com/klava-agent/klava-mind/tree/v0.1.0) tag: same memory, older plugin interface.
 
 ## How well does it find things
 
