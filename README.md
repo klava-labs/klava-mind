@@ -117,4 +117,4 @@ At most three turns are offered on their own. For more, the agent calls `klava_m
 PYTHONPATH=/path/to/hermes-agent python -m unittest discover -s tests
 ```
 
-MIT. Built by Yakov Koshelev with two AI agents, Klava and Claude.
+MIT. Built by Jacob Koshelev with two AI agents, Klava and Claude.
