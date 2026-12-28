@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -43,7 +44,7 @@ class Store:
         self.path.parent.chmod(0o700)
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # before SQLite: its -wal and -shm copy these rights
         self.path.chmod(0o600)
-        self._local, self._write, self._all = threading.local(), threading.Lock(), []
+        self._local, self._write, self._all = threading.local(), threading.Lock(), set()
         self.con().executescript(SCHEMA)
 
     def con(self) -> sqlite3.Connection:
@@ -52,8 +53,18 @@ class Store:
             con = self._local.con = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
             con.execute("pragma journal_mode=wal")
             con.execute("pragma secure_delete=on")
-            self._all.append(con)
+            self._all.add(con)
         return con
+
+    @contextmanager
+    def visit(self):
+        """For threads that come and go: whatever connection this one has is closed on the way out."""
+        try:
+            yield self
+        finally:
+            if con := self._local.__dict__.pop("con", None):
+                self._all.discard(con)
+                con.close()
 
     def add(self, person: str, session: str, text: str, at: datetime | None = None) -> int:
         at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -136,8 +147,8 @@ class Store:
         return dict(self.con().execute(f"select id, text from turns where person=? and id in ({','.join('?' * len(ids))})", (person, *ids)))
 
     def close(self) -> None:
-        for con in self._all:
-            con.close()
+        while self._all:
+            self._all.pop().close()
 
 
 def view(text: str, head: int = 1900, tail: int = 500) -> str:

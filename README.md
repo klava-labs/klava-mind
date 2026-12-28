@@ -28,7 +28,7 @@ hermes plugins install klava-labs/klava-mind
 hermes config set memory.provider klava-mind
 ```
 
-Restart Hermes. The first start downloads the search model, about 475 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, and turns are already being saved.
+Restart Hermes. The first start downloads the search model, about 475 MB, from huggingface.co and checks it against a fixed checksum. Until it is ready the agent answers as usual, turns are already being saved, and `klava_mind_recall` finds them by words. Memories are offered on their own once the model is there.
 
 Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.com/klava-labs/klava-mind/tree/v0.1.0) tag: same memory, older plugin interface.
 

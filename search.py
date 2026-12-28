@@ -54,7 +54,7 @@ class Searcher:
         _, ids, sessions, at, days, head, full, place = self._load(person)
         if not len(ids):
             return []
-        q = self.embedder.query(query)
+        q = self.embedder.query(query) if self.embedder.ready() else None  # no model yet: the words are enough to search
         words = match_query(query)
 
         def lexical(table: str) -> np.ndarray:
@@ -64,14 +64,17 @@ class Searcher:
                     s[place[i]] = v
             return s
 
-        near, spoken = head @ q, lexical("head_words")
-        total = scaled(near, True) + scaled(spoken, False) + scaled(full @ q, True) + scaled(lexical("full_words"), False)
-        agree = int(np.argmax(near)) == int(np.argmax(spoken)) and spoken.max() > 0
+        blank = np.zeros(len(ids))
+        near, whole = (blank, blank) if q is None else (head @ q, full @ q)
+        spoken, said = lexical("head_words"), lexical("full_words")
+        total = scaled(near, True) + scaled(spoken, False) + scaled(whole, True) + scaled(said, False)
+        agree = q is not None and int(np.argmax(near)) == int(np.argmax(spoken)) and spoken.max() > 0
         today = (now or datetime.now(timezone.utc)).astimezone(self.zone).date()
         if span := window(query, today):
             total = total + DATE_BONUS * ((days >= span[0].toordinal()) & (days <= span[1].toordinal()))
         elif _NOW.search(query):
             total = total * np.where(days >= days.max() - 30, 1.08, 1.0)
-        order = [n for n in np.argsort(-(total + 1e-6 * near), kind="stable") if not exclude or sessions[n] != exclude][:k]
+        order = [n for n in np.argsort(-(total + 1e-6 * near), kind="stable")
+                 if (not exclude or sessions[n] != exclude) and (q is not None or total[n] > 0)][:k]
         return [Hit(int(ids[n]), sessions[n], at[n], round(float(total[n]), 4), round(float(near[n]), 4),
                     agree and n == int(np.argmax(near))) for n in order]

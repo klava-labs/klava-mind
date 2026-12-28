@@ -28,8 +28,11 @@ NOW = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
 
 class FakeEmbedder:
     """Texts that share words are close. Enough to test the plumbing without a model download."""
-    def __init__(self, *_): self.fail = False
-    def ready(self): return True
+    def __init__(self, *_): self.fail, self.loads = False, 0
+    def ready(self): return not self.fail
+    def load(self):
+        self.loads += 1
+        if self.fail: raise RuntimeError("model is not there")
     def _one(self, text):
         v = np.full(384, 0.05, np.float32)
         for w in words.stems(text).split():
@@ -38,7 +41,9 @@ class FakeEmbedder:
     def passages(self, texts):
         if self.fail: raise RuntimeError("model is not there")
         return np.vstack([self._one(t) for t in texts])
-    def query(self, text): return self._one(text)
+    def query(self, text):
+        if self.fail: raise RuntimeError("model is not there")
+        return self._one(text)
 
 
 class Base(unittest.TestCase):
@@ -151,6 +156,50 @@ class ProviderTests(Base):
         self.assertIn("version 7", p.handle_tool_call("klava_mind_recall", {"query": "router firmware version"}))
         self.model.fail = False; p.shutdown(); q = self.provider("s2"); self.settle(q)
         self.assertEqual(q._store.con().execute("select count(*) from turns where full_vec is null").fetchone()[0], 0)
+
+    def test_words_are_enough_until_the_model_is_there(self):
+        self.model.fail = True
+        p = self.provider(); p.sync_turn("Router firmware must stay on version 7", "Understood, version 7."); p.sync_turn("Pasta with tomatoes for dinner", "Sounds good.")
+        ask = lambda q: json.loads(p.handle_tool_call("klava_mind_recall", {"query": q}))  # noqa: E731
+        self.assertEqual([f["text"].split()[0] for f in ask("router firmware")["found"]], ["Router"]); self.assertIn("words only", ask("router firmware")["note"])
+        self.assertEqual(ask("completely unrelated zebra")["found"], []); self.assertEqual(p.prefetch("which router firmware do we keep", session_id="s2"), "")
+        self.model.fail = False; self.assertNotIn("words only", ask("router firmware")["note"])
+
+    def test_model_is_loaded_at_start_even_with_nothing_to_prepare(self):
+        self.provider(); end = time.time() + 5
+        while not self.model.loads and time.time() < end: time.sleep(.01)
+        self.assertEqual(self.model.loads, 1)
+
+    @mock.patch.multiple(KM, SURE=0.5)
+    def test_connections_do_not_pile_up(self):
+        p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
+        found, before = [], len(p._store._all)
+        def turn():  # Hermes looks up, runs tools and saves on threads that come and go
+            found.append(p.prefetch("where did we decide to host the shop", session_id="s2"))
+            p.handle_tool_call("klava_mind_recall", {"query": "shop"}); p.handle_tool_call("klava_mind_forget", {"ids": [999]}); p.sync_turn("ok, and one more long message", "a long enough reply")
+        for _ in range(20): t = threading.Thread(target=turn); t.start(); t.join()
+        self.assertTrue(all("Frankfurt" in f for f in found)); self.assertLessEqual(len(p._store._all), before)
+
+    @mock.patch.multiple(KM, SURE=0.5, WAIT=0.05)
+    def test_late_lookups_stay_at_one_and_clean_up(self):
+        p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
+        before, go, asked, real = len(p._store._all), threading.Event(), [], self.model.query
+        def slow(text): asked.append(text); go.wait(5); return real(text)
+        self.model.query = slow
+        for _ in range(10): self.assertEqual(p.prefetch("where did we decide to host the shop", session_id="s2"), "")
+        self.assertEqual(len(asked), 1); self.assertLessEqual(len(p._store._all), before + 1)
+        go.set(); end = time.time() + 5
+        while p._looking.locked() and time.time() < end: time.sleep(.01)
+        self.assertLessEqual(len(p._store._all), before); self.model.query = real
+        with mock.patch.object(KM, "WAIT", 5): self.assertIn("Frankfurt", p.prefetch("where did we decide to host the shop", session_id="s2"))
+
+    @mock.patch.multiple(KM, WAIT=0.05)
+    def test_shutdown_waits_for_a_late_lookup(self):
+        p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
+        real = self.model.query
+        def slow(text): time.sleep(.3); return real(text)
+        self.model.query = slow; p.prefetch("where did we decide to host the shop", session_id="s2")
+        p.shutdown(); self.assertFalse(p._looking.locked()); self.assertEqual(len(p._store._all), 0)
 
     def test_tools(self):
         p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p)
