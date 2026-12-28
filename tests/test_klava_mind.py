@@ -285,6 +285,29 @@ class ProviderTests(Base):
             (self.home / "klava-mind/people.json").write_text(bad)
             with self.assertRaises(ValueError): self.provider(platform="telegram", user_id="1", chat_type="dm")
 
+    def test_odd_messages_are_kept_not_lost(self):
+        p = self.provider(); half = "\ud83d"  # half of an emoji, cut by a length limit somewhere
+        parts = [{"type": "text", "text": "What kind of mushroom is this one?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]
+        p.on_turn_start(1, parts); p.sync_turn(parts, "A chanterelle, most likely."); p.sync_turn(f"The meeting moved to Friday {half}", "Noted."); p.sync_turn("a zero \0 byte in the middle of it", "Noted."); p.sync_turn(None, None); self.settle(p)
+        texts = [t for t, in p._store.con().execute("select text from turns order by id")]; self.assertEqual(len(texts), 3); self.assertEqual(texts[0], "What kind of mushroom is this one?\nA chanterelle, most likely.")
+        for query in (f"meeting Friday {half}", parts): self.assertTrue(json.loads(p.handle_tool_call("klava_mind_recall", {"query": query}))["found"]); p.prefetch(query, session_id="s2")
+
+    def test_odd_arguments_from_the_model(self):
+        p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p); use = lambda tool, **a: json.loads(p.handle_tool_call("klava_mind_" + tool, a))  # noqa: E731
+        for ids in ("abc", None, [None], ["x"], [1.5], {"a": 1}, [-1], [10**30], [True], 7, []): self.assertEqual(use("forget", ids=ids)["forgotten"], 0, ids)
+        for limit in ("many", None, [], -3, 1e9, float("nan"), "2"): self.assertEqual(len(use("recall", query="blue bicycle", limit=limit)["found"]), 1, limit)
+        for query in (None, 5, {"q": 1}, "  "): self.assertIsInstance(use("recall", query=query), dict)
+        self.assertEqual(use("forget", ids=["1"])["forgotten"], 1)
+
+    def test_before_the_start_and_after_the_end(self):
+        p = KM.KlavaMind(); self.assertEqual(p.prefetch("what did we decide on tea"), ""); p.sync_turn("a long enough message", "ok"); p.shutdown(); self.assertIn("error", json.loads(p.handle_tool_call("klava_mind_recall", {"query": "tea"})))
+        p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p); p.shutdown(); p.shutdown(); p.sync_turn("One more thing about the bicycle, it is fast", "Noted.")
+        self.assertEqual(len(json.loads(p.handle_tool_call("klava_mind_recall", {"query": "bicycle"}))["found"]), 2); self.assertEqual(len(p._store._all), 0)
+
+    def test_starting_again_leaves_nothing_behind(self):
+        p = self.provider(); first, store = p._worker, p._store; p.initialize("s2", hermes_home=str(self.home)); self.assertFalse(first.is_alive()); self.assertEqual(len(store._all), 0)
+        p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p); self.assertEqual(p._store.pending(), 0)
+
     def test_tools(self):
         p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p)
         found = json.loads(p.handle_tool_call("klava_mind_recall", {"query": "blue bicycle", "limit": 999}))["found"]

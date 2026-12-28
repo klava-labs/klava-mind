@@ -11,6 +11,13 @@ LOCAL = {"cli", "tui", "gui", "desktop", "acp", "local"}  # the surfaces on this
 PRIVATE = {"dm", "private", "direct"}
 
 
+def plain(content: Any) -> str:
+    """The words of a message. Of a message with a picture the text parts stay, the picture does not. Half an emoji, which SQLite refuses, becomes "?"."""
+    if isinstance(content, list):
+        content = "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+    return content.encode("utf-8", "replace").decode("utf-8").strip() if isinstance(content, str) else ""
+
+
 def person_key(session_id: str = "", **kw: Any) -> str:
     """Whose memory this is. Unless it is certain who is writing, and in private, the memory is not a person's."""
     user, chat = kw.get("user_id") or kw.get("user_id_alt"), kw.get("chat_id")

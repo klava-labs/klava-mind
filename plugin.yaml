@@ -1,6 +1,6 @@
 name: klava-mind
-version: 0.3.1
-description: Long-term memory that stays on your machine. Remembers every conversation, finds it by meaning, by words and by date, and keeps people apart.
+version: 0.2.5
+description: Long-term memory that stays on your machine. Remembers your conversations, finds them by meaning, by words and by date, and keeps people apart.
 manifest_version: 2
 api_version: 1
 license: MIT

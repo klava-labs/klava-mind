@@ -166,6 +166,7 @@ class Store:
         return dict(self.con().execute(f"select id, text from turns where person=? and id not in (select id from hidden) and id in ({','.join('?' * len(ids))})", (person, *ids)))
 
     def close(self) -> None:
+        self._local = threading.local()  # a thread that comes back gets a new connection, not a closed one
         while self._all:
             self._all.pop().close()
 

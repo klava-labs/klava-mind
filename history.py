@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .people import linked, person_key, worth_keeping
+from .people import linked, person_key, plain, worth_keeping
 from .store import Store
 
 MACHINES = ("cron", "webhook", "tool", "oneshot", "kanban", "subagent", "batch", "api_server")  # nobody was talking
@@ -35,15 +35,14 @@ def mask(text: str) -> str:
     return NAMED.sub(r"\1***", SCHEME.sub(r"\1***", IN_LINK.sub(lambda m: (m[1] or m[2]) + "***@", SECRET.sub("***", text))))
 
 
-def plain(content: Any) -> str:
-    """The words of a message. A message with a picture is stored as marked JSON: its text parts stay, the picture does not."""
-    if not isinstance(content, str) or not content.startswith("\0json:"):
-        return (content if isinstance(content, str) else "").strip()
-    try:
-        parts = json.loads(content[6:])
-    except ValueError:
-        return ""
-    return "\n".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text").strip() if isinstance(parts, list) else ""
+def stored(content: Any) -> str:
+    """A message with a picture is stored as marked JSON."""
+    if isinstance(content, str) and content.startswith("\0json:"):
+        try:
+            content = json.loads(content[6:])
+        except ValueError:
+            return ""
+    return plain(content)
 
 
 class History:
@@ -65,7 +64,7 @@ class History:
         for role, content, when, notice in self.con.execute(
                 "select role, content, timestamp, display_kind from messages where session_id=? and role in ('user','assistant') "
                 "and (active=1 or compacted=1) and observed=0 and _compressed_summary=0 order by timestamp, id", (session,)):
-            text = plain(content)
+            text = stored(content)
             if role == "user":
                 if user:
                     yield at, when, user, reply

@@ -79,7 +79,7 @@ The other systems are represented by the search results they published for this 
 | | the old answer and the new one | only the old one |
 |---|---:|---:|
 | Klava Mind 0.2.4 | 24 | 21 |
-| **Klava Mind 0.3** | **60** | **1** |
+| **Klava Mind 0.2.5** | **60** | **1** |
 
 In 10 of the 72 it stays silent, before and now, and the agent has to look with `klava_mind_recall`.
 
@@ -128,6 +128,7 @@ Both work only in a terminal, so that an agent cannot show what you forgot to so
 ## Limits
 
 - It returns what was said, not what is true now. When a decision changed, both turns can come back, with their dates
+- A message you take back with `/undo` stays in memory until you forget it
 - The search model takes about 300 MB of memory while Hermes runs
 - Word forms are handled for English and Russian. Search by meaning covers more languages, but we did not measure them
 
