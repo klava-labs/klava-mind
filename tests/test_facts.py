@@ -119,6 +119,14 @@ class FactTests(Base):
         p._store.add(p._person, "s1", "tea " + "word " * 376 + f"password: hunter2hunter2 and {key}"); self.learn(p, lambda s, u: (seen.append(u), json.dumps({"facts": [{"turn": 2, "text": f"The key is {key}"}]}))[1])
         self.assertNotIn("Ab3Ab3", seen[0]); self.assertNotIn("hunter2", seen[0]); self.assertNotIn("Ab3Ab3", p._store.con().execute("select text from facts").fetchone()[0])
 
+    def test_facts_of_an_unknown_reading_are_dropped_and_read_again(self):
+        p = self.fill("We picked the smoky tea for the office", "The rent went up to 900 a month"); self.learn(p, writer(RENT)); p.shutdown(); con = sqlite3.connect(self.home / "klava-mind/memory.sqlite")
+        con.executescript("create table read_turns(id integer primary key); insert into read_turns select turn from read_in; drop table read_in"); con.commit(); con.close()  # the shape of the first hour of this feature
+        q = self.provider("s2"); self.assertEqual(q._store.con().execute("select count(*) from facts").fetchone()[0], 0); self.assertEqual(self.learn(q, writer(RENT)), 2); self.provider("s3"); self.assertEqual(q._store.con().execute("select count(*) from facts").fetchone()[0], 2)
+
+    def test_a_forgotten_turn_never_keeps_its_own_facts(self):
+        p = self.fill("We picked the smoky tea for the office"); self.learn(p, writer(TEA)); con = p._store.con(); con.execute("delete from read_in"); con.commit(); p.handle_tool_call("klava_mind_forget", {"ids": [1]}); self.assertEqual(p._store.con().execute("select count(*) from facts").fetchone()[0], 0)
+
     def test_a_hidden_turn_is_not_sent_to_the_model(self):
         p, seen = self.fill("We picked the smoky tea for the office"), []; p.handle_tool_call("klava_mind_forget", {"ids": [1]}); self.learn(p, writer(TEA, seen)); self.assertEqual(seen, [])
 

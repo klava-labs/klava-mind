@@ -51,6 +51,10 @@ class Store:
         self.path.chmod(0o600)
         self._local, self._write, self._all = threading.local(), threading.Lock(), set()
         self.con().executescript(SCHEMA)
+        with self._write, self.con() as con:
+            if con.execute("select 1 from sqlite_master where name='read_turns'").fetchone():  # facts from before a reading was noted: read again
+                con.execute("delete from facts")
+                con.execute("drop table read_turns")
 
     def con(self) -> sqlite3.Connection:
         con = getattr(self._local, "con", None)
@@ -117,7 +121,7 @@ class Store:
             at = datetime.now(timezone.utc).isoformat(timespec="seconds")
             gone = [i for i in ids if con.execute("insert or ignore into hidden select id, ? from turns where id=? and person=?", (at, i, person)).rowcount]
             for i in gone:
-                same = [t for t, in con.execute("select turn from read_in where reading=(select reading from read_in where turn=?)", (i,))]
+                same = [i] + [t for t, in con.execute("select turn from read_in where reading=(select reading from read_in where turn=?)", (i,))]
                 con.executemany("delete from facts where turn=?", [(t,) for t in same])
                 con.executemany("delete from read_in where turn=?", [(t,) for t in same])
             self._changed(con)
