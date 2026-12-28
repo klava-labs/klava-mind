@@ -34,6 +34,19 @@ def scaled(s: np.ndarray, dense: bool) -> np.ndarray:
     return np.clip((s - floor) / (float(s.max()) - floor + 1e-6), 0, 1)
 
 
+SURE, AGREED = 0.86, 0.84  # similarity that counts on its own / together with the keyword search
+FIRST, SHOWN = 3, 5        # how many of the best may decide that memory speaks at all; how many it then offers at most
+NEAR = 0.08                # how far behind the closest turn its neighbours may be
+
+
+def worth_offering(hits: list[Hit]) -> list[Hit]:
+    """What to put before a reply unasked, oldest first. One sure hit brings its neighbours: alone, it may be the old answer to a question that has a newer one."""
+    if not any(h.meaning >= SURE or (h.agree and h.meaning >= AGREED) for h in hits[:FIRST]):
+        return []
+    closest = max(h.meaning for h in hits[:SHOWN])
+    return sorted((h for h in hits[:SHOWN] if h.meaning >= closest - NEAR), key=lambda h: h.at)
+
+
 class Searcher:
     def __init__(self, store: Store, embedder, zone: tzinfo = timezone.utc) -> None:
         self.store, self.embedder, self.zone = store, embedder, zone

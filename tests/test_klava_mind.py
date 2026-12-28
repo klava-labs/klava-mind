@@ -19,7 +19,7 @@ spec = importlib.util.spec_from_file_location("klava_mind_plugin", ROOT / "__ini
 KM = importlib.util.module_from_spec(spec)
 sys.modules["klava_mind_plugin"] = KM
 spec.loader.exec_module(KM)
-from klava_mind_plugin import dates, words  # noqa: E402
+from klava_mind_plugin import dates, search, words  # noqa: E402
 from klava_mind_plugin.search import Searcher  # noqa: E402
 from klava_mind_plugin.store import Store  # noqa: E402
 
@@ -28,6 +28,7 @@ NOW = datetime(2026, 6, 15, 12, tzinfo=timezone.utc)
 
 class FakeEmbedder:
     """Texts that share words are close. Enough to test the plumbing without a model download."""
+    again = 0.0
     def __init__(self, *_): self.fail, self.loads = False, 0
     def ready(self): return not self.fail
     def load(self):
@@ -58,6 +59,8 @@ class Base(unittest.TestCase):
     def provider(self, session="s1", **kw):
         KM._embedders[self.home / "klava-mind" / "model"] = self.model
         p = KM.KlavaMind(); p.initialize(session, hermes_home=str(self.home), **kw); self.addCleanup(p.shutdown); return p
+
+    def gone(self, store, person, *ids): hidden = store.hide(person, list(ids)); return hidden and store.erase(list(ids))
 
     def settle(self, p):
         end = time.time() + 5
@@ -90,11 +93,11 @@ class SearchTests(Base):
     def test_forget_removes_text_words_and_vectors_of_own_turns_only(self):
         se, s = self.fill([("a", "1", "secret garden gnome", 1), ("b", "2", "secret garden gnome", 1)])
         mine = se.search("garden gnome", "a")[0].id
-        self.assertEqual(s.forget("b", [mine]), 0); self.assertEqual(s.texts("b", [mine]), {}); self.assertEqual(s.forget("a", [mine]), 1)
+        self.assertEqual(self.gone(s, "b", mine), 0); self.assertEqual(s.texts("b", [mine]), {}); self.assertEqual(s.erase([mine]), 0); self.assertEqual(self.gone(s, "a", mine), 1)
         self.assertEqual(se.search("garden gnome", "a"), []); self.assertEqual(len(s.words("full_words", '"gnome"')), 1)
 
     def test_forgotten_words_are_gone_from_the_file_and_ids_are_not_reused(self):
-        s = self.store(); i = s.add("a", "1", "the passphrase is xylophonequartz"); s.embed_pending(self.model); s.forget("a", [i])
+        s = self.store(); i = s.add("a", "1", "the passphrase is xylophonequartz"); s.embed_pending(self.model); self.gone(s, "a", i)
         raw = b"".join(f.read_bytes() for f in self.home.iterdir())
         self.assertNotIn(b"xylophonequartz", raw); self.assertNotIn(words.stem("xylophonequartz").encode(), raw)
         self.assertGreater(s.add("b", "2", "something else entirely here"), i)
@@ -102,7 +105,7 @@ class SearchTests(Base):
     def test_another_session_sees_new_and_forgotten_turns(self):
         se, s = self.fill([("a", "1", "the yellow submarine model kit", 1)]); se.search("yellow submarine", "a")
         other = Store(self.home / "m.sqlite"); self.addCleanup(other.close); other.add("a", "2", "yellow submarine paint is in the drawer"); self.assertEqual(len(se.search("yellow submarine", "a")), 2)
-        other.forget("a", [1]); self.assertEqual([h.session for h in se.search("yellow submarine", "a")], ["2"])
+        self.gone(other, "a", 1); self.assertEqual([h.session for h in se.search("yellow submarine", "a")], ["2"])
 
     def test_russian_word_forms(self):
         se, _ = self.fill([("a", "1", "Решили поставить прокси в Финляндии", 2), ("a", "2", "Ужин с друзьями в пятницу", 2)])
@@ -120,12 +123,22 @@ class DateTests(unittest.TestCase):
 
 
 class ProviderTests(Base):
-    @mock.patch.multiple(KM, SURE=0.5)  # the fake model has its own scale
+    @mock.patch.multiple(search, SURE=0.5)  # the fake model has its own scale
     def test_turn_is_remembered_and_offered_in_the_next_session(self):
         p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
         self.assertEqual(p.prefetch("where did we decide to host the shop"), "")  # this session: the agent still sees it
         p.on_session_switch("s2"); self.assertIn("Frankfurt", p.prefetch("where did we decide to host the shop"))
         self.assertEqual(p.prefetch("ok"), "")
+
+    def test_an_old_turn_never_comes_without_the_newer_one(self):
+        p = self.provider(); add = lambda text, days: p._store.add(p._person, "old", text, NOW - timedelta(days))  # noqa: E731
+        add("The spare key is with Marta", 60); add("From now on the spare key is with Oleg, he lives closer to us", 5); add("Pasta with tomatoes for dinner", 1); p._store.embed_pending(self.model)
+        first, second = p._find("who has the spare key with them", 2); self.assertGreater(first.meaning, second.meaning)
+        with mock.patch.multiple(search, SURE=(first.meaning + second.meaning) / 2, AGREED=2, NEAR=first.meaning - second.meaning + .001):  # only the old one is close enough on its own
+            text = p.prefetch("who has the spare key with them")
+        self.assertIn("Oleg", text); self.assertLess(text.index("Marta"), text.index("Oleg"))
+        self.assertNotIn("Pasta", text)  # nothing in common with the question
+        with mock.patch.multiple(search, SURE=2, AGREED=2): self.assertEqual(p.prefetch("who has the spare key with them"), "")
 
     def test_people_and_groups_stay_apart(self):
         a = self.provider(platform="telegram", user_id="1", chat_type="dm"); a.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret."); self.settle(a)
@@ -140,6 +153,13 @@ class ProviderTests(Base):
         self.assertEqual(k(platform="slack", user_id="1", chat_type="channel", chat_id="9"), "slack:chat:9"); self.assertEqual(k(platform="webhook"), "webhook:session:sess")
         for kw in ({"chat_id": "9"}, {"chat_type": "group"}, {"gateway_session_key": "x"}, {"user_id": "5"}, {"platform": "cli", "chat_id": "9"}, {"platform": "gui", "chat_type": "channel"}):
             self.assertNotEqual(k(**kw), "owner", kw)
+
+    def test_owner_is_one_person_on_every_local_surface(self):
+        # what Hermes passes for a chat its gateway runs: the terminal, the desktop app, the TUI, and the label stored in its history
+        k = lambda platform, user="uid:501", chat="local-5f2c", kind="dm": KM.person_key("s", platform=platform, user_id=user, chat_id=chat, chat_type=kind, gateway_session_key="agent:main:local:dm:local-5f2c")  # noqa: E731
+        for platform in ("cli", "tui", "gui", "desktop", "acp", "local"): self.assertEqual(k(platform), "owner", platform)
+        self.assertEqual(k("desktop", user="sid:S-1-5-21-7"), "owner")
+        for other in (k("local", user="github:robin"), k("local", user=None), k("local", chat="C1"), k("local", kind="group"), k("telegram"), KM.person_key("s", platform="local")): self.assertNotEqual(other, "owner")
 
     def test_linked_accounts_share_one_memory(self):
         (self.home / "klava-mind").mkdir(); (self.home / "klava-mind/people.json").write_text('{"telegram:user:1": "owner"}')
@@ -170,17 +190,18 @@ class ProviderTests(Base):
         while not self.model.loads and time.time() < end: time.sleep(.01)
         self.assertEqual(self.model.loads, 1)
 
-    @mock.patch.multiple(KM, SURE=0.5)
+    @mock.patch.multiple(search, SURE=0.5)
     def test_connections_do_not_pile_up(self):
         p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
         found, before = [], len(p._store._all)
         def turn():  # Hermes looks up, runs tools and saves on threads that come and go
             found.append(p.prefetch("where did we decide to host the shop", session_id="s2"))
-            p.handle_tool_call("klava_mind_recall", {"query": "shop"}); p.handle_tool_call("klava_mind_forget", {"ids": [999]}); p.sync_turn("ok, and one more long message", "a long enough reply")
+            p.handle_tool_call("klava_mind_recall", {"query": "shop"}); p.sync_turn("ok, and one more long message", "a long enough reply")
         for _ in range(20): t = threading.Thread(target=turn); t.start(); t.join()
         self.assertTrue(all("Frankfurt" in f for f in found)); self.assertLessEqual(len(p._store._all), before)
 
-    @mock.patch.multiple(KM, SURE=0.5, WAIT=0.05)
+    @mock.patch.multiple(search, SURE=0.5)
+    @mock.patch.multiple(KM, WAIT=0.05)
     def test_late_lookups_stay_at_one_and_clean_up(self):
         p = self.provider(); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
         before, go, asked, real = len(p._store._all), threading.Event(), [], self.model.query
@@ -201,10 +222,66 @@ class ProviderTests(Base):
         self.model.query = slow; p.prefetch("where did we decide to host the shop", session_id="s2")
         p.shutdown(); self.assertFalse(p._looking.locked()); self.assertEqual(len(p._store._all), 0)
 
+    def test_forgotten_is_out_of_sight_until_restored(self):
+        p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will, next to the skis."); self.settle(p)
+        ask = lambda: json.loads(p.handle_tool_call("klava_mind_recall", {"query": "blue bicycle"}))["found"]  # noqa: E731
+        i = ask()[0]["id"]; said = json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [i, 999]})); self.assertEqual(said["forgotten"], 1); self.assertIn("erase", said["note"])
+        self.assertEqual(ask(), [])
+        with mock.patch.object(search, "SURE", 0.1): self.assertEqual(p.prefetch("where is the blue bicycle now", session_id="s2"), "")
+        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [i]}))["forgotten"], 0)
+        self.assertEqual(p._store.restore([i]), 1); self.assertEqual(ask()[0]["id"], i)
+
+    def test_nobody_can_forget_for_someone_else(self):
+        a = self.provider("a", platform="telegram", user_id="1", chat_type="dm"); a.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret.")
+        b = self.provider("b", platform="telegram", user_id="2", chat_type="dm"); self.assertEqual(json.loads(b.handle_tool_call("klava_mind_forget", {"ids": [1]}))["forgotten"], 0); self.assertEqual(a._store.hidden(), [])
+
+    def test_no_tool_deletes_anything(self):
+        p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); p.handle_tool_call("klava_mind_forget", {"ids": [1]})
+        self.assertEqual(p._store.con().execute("select count(*) from turns").fetchone()[0], 1)
+
+    def cli(self, *argv, says="", tty=True):
+        import argparse, contextlib, importlib, io
+        cli = importlib.import_module(KM.__name__ + ".cli"); parser = argparse.ArgumentParser(); cli.register_cli(parser); out = io.StringIO()
+        with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)}), mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", side_effect=lambda q: (out.write(q), says)[1]), contextlib.redirect_stdout(out):
+            stdin.isatty.return_value = tty; args = parser.parse_args(argv)
+            with contextlib.suppress(SystemExit): args.func(args)
+        return out.getvalue()
+
+    def test_only_a_person_at_a_terminal_erases_for_good(self):
+        p = self.provider(platform="cli"); p.sync_turn("The passphrase is xylophonequartz", "Noted, xylophonequartz."); p.sync_turn("Pasta with tomatoes for dinner", "Sounds good."); self.settle(p)
+        q = self.provider("q", platform="telegram", user_id="2", chat_type="dm"); q.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret."); self.settle(q)
+        p.handle_tool_call("klava_mind_forget", {"ids": [1]}); q.handle_tool_call("klava_mind_forget", {"ids": [3]})
+        raw = lambda: b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())  # noqa: E731
+        for kw in ({"tty": False}, {"says": ""}, {"says": "n"}): out = self.cli("erase", **kw); self.assertIn("xylophonequartz", out); self.assertNotIn("telescope", out); self.assertIn(b"xylophonequartz", raw())
+        self.assertIn("Erased 2", self.cli("erase", says="y")); self.assertNotIn(b"xylophonequartz", raw()); self.assertNotIn(b"telescope", raw()); self.assertIn("Nothing", self.cli("erase"))
+        self.assertEqual([i for i, in p._store.con().execute("select id from turns")], [2])
+        with self.assertRaises(SystemExit): self.cli("erase", "--yes")
+
+    def test_restore_from_the_command_line(self):
+        p = self.provider(platform="cli"); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); p.handle_tool_call("klava_mind_forget", {"ids": [1]}); self.assertIn("Restored 1", self.cli("restore", "1", "7")); self.assertEqual(p._store.hidden(), [])
+
+    def test_tells_how_many_memories_it_offered(self):
+        p = self.provider(); self.assertIsNone(p.recall_status()); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
+        with mock.patch.object(search, "SURE", 0.5): p.prefetch("where did we decide to host the shop", session_id="s2")
+        self.assertEqual(p.recall_status().count, 1); p.prefetch("ok"); self.assertIsNone(p.recall_status())
+
+    def test_machines_do_not_load_the_model(self):
+        for ctx in ("subagent", "cron", "flush"): self.provider(ctx, agent_context=ctx)
+        time.sleep(.1); self.assertEqual(self.model.loads, 0)
+
+    def test_an_existing_folder_keeps_its_rights(self):
+        folder = self.home / "klava-mind"; folder.mkdir(); folder.chmod(0o750); self.provider(); self.assertEqual(folder.stat().st_mode & 0o777, 0o750)
+
+    def test_broken_people_file_stops_memory_instead_of_guessing(self):
+        (self.home / "klava-mind").mkdir()
+        for bad in ("{", "[]", '{"telegram:user:1": 5}'):
+            (self.home / "klava-mind/people.json").write_text(bad)
+            with self.assertRaises(ValueError): self.provider(platform="telegram", user_id="1", chat_type="dm")
+
     def test_tools(self):
         p = self.provider(); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); self.settle(p)
         found = json.loads(p.handle_tool_call("klava_mind_recall", {"query": "blue bicycle", "limit": 999}))["found"]
-        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]})), {"forgotten": 1})
+        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]}))["forgotten"], 1)
         self.assertIn("error", json.loads(p.handle_tool_call("klava_mind_recall", {"query": " "}))); self.assertEqual({t["name"] for t in p.get_tool_schemas()}, {"klava_mind_recall", "klava_mind_forget"})
 
     def test_many_threads(self):

@@ -23,6 +23,7 @@ create index if not exists turns_person on turns(person, id);
 create index if not exists turns_session on turns(session);
 create virtual table if not exists head_words using fts5(stems, content='', contentless_delete=1);
 create virtual table if not exists full_words using fts5(stems, content='', contentless_delete=1);
+create table if not exists hidden(id integer primary key, at text not null);
 create table if not exists forgotten(person text not null, session text not null, at text not null);
 create table if not exists state(one integer primary key check(one=1), version integer not null);
 insert or ignore into state values(1, 0);
@@ -40,8 +41,8 @@ class Store:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.parent.chmod(0o700)
+        if not self.path.parent.exists():
+            self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # before SQLite: its -wal and -shm copy these rights
         self.path.chmod(0o600)
         self._local, self._write, self._all = threading.local(), threading.Lock(), set()
@@ -82,11 +83,12 @@ class Store:
                                   (*sessions, person, opening, len(opening) + 1, opening + "\n")).fetchone() is not None
 
     def was_forgotten(self, session: str, sessions: tuple[str, ...], at: float, until: float) -> bool:
-        """Was the turn erased that began at ``at``, before the next one at ``until``? An imported turn is dated by its first
+        """Was the turn hidden or erased that began at ``at``, before the next one at ``until``? An imported turn is dated by its first
         message, a live one when Hermes started it (by its end, if that was not seen), so allow two seconds. In the other pieces of the conversation, look no further than an hour. Whose it was does not matter: accounts can be linked later, sessions stay the same."""
         first, last = math.floor(at) - 2, max(math.floor(min(until, 32503680000)), math.floor(at) + 1)
         iso = lambda t: datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds")  # noqa: E731
-        return self.con().execute(f"select 1 from forgotten where at>=? and ((session=? and at<?) or (session in ({','.join('?' * len(sessions))}) and at<?))",
+        return self.con().execute("select 1 from (select session, at from forgotten union all select session, at from turns where id in (select id from hidden)) "
+                                  f"where at>=? and ((session=? and at<?) or (session in ({','.join('?' * len(sessions))}) and at<?))",
                                   (iso(first), session, iso(last), *sessions, iso(min(last, first + 3602)))).fetchone() is not None
 
     def pending(self) -> int:
@@ -105,17 +107,34 @@ class Store:
             each(done)
         return done
 
-    def forget(self, person: str, ids: list[int]) -> int:
-        """Delete turns for good, text and indexes together. Only the person's own.
+    def hide(self, person: str, ids: list[int]) -> int:
+        """Put turns out of sight: only the person's own, and only until they are restored or erased."""
+        with self._write, self.con() as con:
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            n = sum(con.execute("insert or ignore into hidden select id, ? from turns where id=? and person=?", (at, i, person)).rowcount for i in ids)
+            self._changed(con)
+        return n
+
+    def hidden(self) -> list[tuple[int, str, str, str]]:
+        return self.con().execute("select id, person, turns.at, text from turns join hidden using(id) order by id").fetchall()
+
+    def restore(self, ids: list[int]) -> int:
+        with self._write, self.con() as con:
+            n = sum(con.execute("delete from hidden where id=?", (i,)).rowcount for i in ids)
+            self._changed(con)
+        return n
+
+    def erase(self, ids: list[int]) -> int:
+        """Delete hidden turns for good, text and indexes together.
 
         What stays is whose, in which session and when, without a word of it: otherwise the next import would bring it back."""
         n = 0
         with self._write, self.con() as con:
             for i in ids:
-                con.execute("insert into forgotten select person, session, at from turns where id=? and person=?", (int(i), person))
-                if con.execute("delete from turns where id=? and person=?", (int(i), person)).rowcount:
-                    con.execute("delete from head_words where rowid=?", (int(i),))
-                    con.execute("delete from full_words where rowid=?", (int(i),))
+                if con.execute("delete from hidden where id=?", (i,)).rowcount:
+                    con.execute("insert into forgotten select person, session, at from turns where id=?", (i,))
+                    for table, key in (("turns", "id"), ("head_words", "rowid"), ("full_words", "rowid")):
+                        con.execute(f"delete from {table} where {key}=?", (i,))
                     n += 1
             for table in ("head_words", "full_words"):
                 con.execute(f"insert into {table}({table}) values('optimize')")  # rewrites the index without the deleted words
@@ -138,13 +157,13 @@ class Store:
         return dict(self.con().execute(f"select rowid, -bm25({table}) from {table} where {table} match ?", (query,)))
 
     def vectors(self, person: str) -> tuple[np.ndarray, list[str], list[str], np.ndarray, np.ndarray]:
-        rows = self.con().execute("select id, session, at, head_vec, full_vec from turns where person=? order by id", (person,)).fetchall()
+        rows = self.con().execute("select id, session, at, head_vec, full_vec from turns where person=? and id not in (select id from hidden) order by id", (person,)).fetchall()
         blank = np.zeros(384, np.float32)
         mat = lambda k: np.vstack([np.frombuffer(r[k], np.float32) if r[k] else blank for r in rows]) if rows else np.zeros((0, 384), np.float32)  # noqa: E731
         return np.array([r[0] for r in rows], np.int64), [r[1] for r in rows], [r[2] for r in rows], mat(3), mat(4)
 
     def texts(self, person: str, ids: list[int]) -> dict[int, str]:
-        return dict(self.con().execute(f"select id, text from turns where person=? and id in ({','.join('?' * len(ids))})", (person, *ids)))
+        return dict(self.con().execute(f"select id, text from turns where person=? and id not in (select id from hidden) and id in ({','.join('?' * len(ids))})", (person, *ids)))
 
     def close(self) -> None:
         while self._all:

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -14,6 +16,9 @@ FILES = {
     "model.onnx": ("model.onnx", "ca456c06b3a9505ddfd9131408916dd79290368331e7d76bb621f1cba6bc8665"),
     "words.model": ("sentencepiece.bpe.model", "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"),
 }
+
+
+AGAIN = 600  # seconds to leave the network alone after a failed download
 
 
 def download(folder: Path) -> None:
@@ -52,20 +57,27 @@ def prepare(folder: Path) -> None:
     import onnxruntime as ort
 
     download(folder)
-    options = _options(1)
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
-    options.optimized_model_filepath = str(folder / "graph.part")
-    options.add_session_config_entry("session.optimized_model_external_initializers_file_name", "weights.bin")
-    options.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
-    ort.InferenceSession(str(folder / "model.onnx"), options, providers=["CPUExecutionProvider"])
-    (folder / "graph.part").replace(folder / "graph.onnx")
-    (folder / "model.onnx").unlink()
+    mine = folder / f"{os.getpid()}.part"  # another Hermes process may be doing the same, or already reading the result
+    mine.mkdir(exist_ok=True)
+    try:
+        options = _options(1)
+        options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_EXTENDED
+        options.optimized_model_filepath = str(mine / "graph.onnx")
+        options.add_session_config_entry("session.optimized_model_external_initializers_file_name", "weights.bin")
+        options.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
+        ort.InferenceSession(str(folder / "model.onnx"), options, providers=["CPUExecutionProvider"])
+        for name in ("weights.bin", "graph.onnx"):  # the graph last: it is what says the model is ready
+            (mine / name).replace(folder / name)
+        (folder / "model.onnx").unlink(missing_ok=True)
+    finally:
+        shutil.rmtree(mine, ignore_errors=True)
 
 
 class Embedder:
     def __init__(self, folder: Path, threads: int = 2) -> None:
         self.folder, self.threads = Path(folder), threads
         self._lock, self._session, self._words = threading.Lock(), None, None
+        self.again = 0.0  # after a failure, when to try next
 
     def ready(self) -> bool:
         return self._session is not None
@@ -77,11 +89,12 @@ class Embedder:
             import onnxruntime as ort
             import sentencepiece
 
+            self.again = time.monotonic() + AGAIN
             prepare(self.folder)
             self._words = sentencepiece.SentencePieceProcessor(model_file=str(self.folder / "words.model"))
             session = ort.InferenceSession(str(self.folder / "graph.onnx"), _options(self.threads), providers=["CPUExecutionProvider"])
             self._inputs = {i.name for i in session.get_inputs()}
-            self._session = session
+            self._session, self.again = session, 0.0
 
     def _ids(self, text: str) -> list[int]:
         """XLM-R numbering: 0 opens, 2 closes, 3 is unknown, the pieces are shifted by one."""

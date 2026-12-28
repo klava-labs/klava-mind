@@ -7,13 +7,13 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession, SessionLineageKind
+from persistence_assembly import open_persistence, profile_scope
 from test_klava_mind import KM, Base
 
 history = importlib.import_module(KM.__name__ + ".history")
 DAY, MAY = 86400.0, 1778760000.0  # 14 May 2026, 12:00 UTC
-SESSIONS = "id text primary key, source text, user_id text, chat_id text, chat_type text, session_key text, parent_session_id text, end_reason text, model_config text"
-MESSAGES = ("id integer primary key autoincrement, session_id text, role text, content text, timestamp real, active integer default 1, compacted integer default 0, "
-            "observed integer default 0, _compressed_summary integer default 0, display_kind text")
 TEA = ("user", "Which tea did we pick for the office?"), ("assistant", "You picked the smoky one from the corner shop.")
 KITE = ("user", "My private surprise for Robin is a red kite"), ("assistant", "I will not tell anyone.")
 
@@ -21,17 +21,18 @@ KITE = ("user", "My private surprise for Robin is a red kite"), ("assistant", "I
 class ImportTests(Base):
     def setUp(self):
         super().setUp(); KM._embedders[self.home / "klava-mind" / "model"] = self.model
-        self.con = sqlite3.connect(self.home / "state.db"); self.addCleanup(self.con.close)
-        self.con.executescript(f"create table sessions({SESSIONS}); create table messages({MESSAGES});")
+        self.hermes = open_persistence(profile_scope(home=self.home)); self.addCleanup(self.hermes.close)  # Hermes's own store, as it writes it
 
     def chat(self, sid, source, *rows, at=MAY, **who):
-        """rows: (role, text) or (role, text, {column: value}), a minute apart"""
-        who = {"id": sid, "source": source, **who}
-        self.con.execute(f"insert into sessions({','.join(who)}) values({','.join('?' * len(who))})", tuple(who.values()))
+        """rows: (role, text) or (role, text, {field: value}), a minute apart. active and compacted are what a rewind and a compaction leave behind."""
+        end = who.pop("end_reason", None); self.hermes.sessions.create(NewSession(session_id=sid, source=source, **who)); marks = []
         for n, (role, text, *extra) in enumerate(rows):
-            m = {"session_id": sid, "role": role, "content": text, "timestamp": at + 60 * n, **(extra[0] if extra else {})}
-            self.con.execute(f"insert into messages({','.join(m)}) values({','.join('?' * len(m))})", tuple(m.values()))
-        self.con.commit()
+            m = {"timestamp": at + 60 * n, **(extra[0] if extra else {})}; mark = {k: m.pop(k) for k in ("active", "compacted") if k in m}
+            i = self.hermes.messages.append(sid, NewMessage(role=role, content=text, **m)); marks += [(k, v, i) for k, v in mark.items()]
+        if end: self.hermes.sessions.end(sid, end)
+        con = sqlite3.connect(self.home / "state.db"); con.execute("update sessions set started_at=? where id=?", (at, sid))
+        for k, v, i in marks: con.execute(f"update messages set {k}=? where id=?", (v, i))
+        con.commit(); con.close()
 
     def go(self, **kw):
         self.said = []; return history.run(self.home, self.model, say=self.said.append, agree=lambda question: kw.get("yes", True))
@@ -74,7 +75,7 @@ class ImportTests(Base):
 
     def test_machines_are_not_people(self):
         for s in ("cron", "webhook", "tool", "oneshot", "kanban", "subagent"): self.chat(s, s, *TEA)
-        self.chat("child", "cli", *TEA, parent_session_id="cron", model_config=json.dumps({"_delegate_from": "cron"})); self.go(); self.assertEqual(self.memory(), [])
+        self.chat("child", "cli", *TEA, parent_session_id="cron", lineage_kind=SessionLineageKind.DELEGATE); self.go(); self.assertEqual(self.memory(), [])
 
     # -- what is worth keeping ----------------------------------------------------
 
@@ -84,12 +85,12 @@ class ImportTests(Base):
         self.assertEqual([t for *_, t in self.memory()], ["Find the train to the lake on Friday\nIt leaves at nine from platform two."])
 
     def test_what_nobody_said_to_the_agent_is_left_out(self):
-        self.chat("s1", "cli", ("user", "This message was taken back by the person", {"active": 0}), ("assistant", "A reply that was taken back too.", {"active": 0}), ("user", "A summary written by the machine itself", {"_compressed_summary": 1}),
-                  ("user", "Overheard in the group, not for the agent", {"observed": 1}), ("user", "A notice that Hermes showed on its own", {"display_kind": "notice"}), *TEA, ("user", "Folded away by an in-place compaction but really said", {"active": 0, "compacted": 1}), ("assistant", "Yes, said.", {"active": 0, "compacted": 1}))
+        self.chat("s1", "cli", ("user", "This message was taken back by the person", {"active": 0}), ("assistant", "A reply that was taken back too.", {"active": 0}), ("user", "A summary written by the machine itself", {"compressed_summary": True}),
+                  ("user", "Overheard in the group, not for the agent", {"observed": True}), ("user", "A notice that Hermes showed on its own", {"display_kind": "notice"}), *TEA, ("user", "Folded away by an in-place compaction but really said", {"active": 0, "compacted": 1}), ("assistant", "Yes, said.", {"active": 0, "compacted": 1}))
         self.go(); self.assertEqual(self.firsts(), [TEA[0][1], "Folded away by an in-place compaction but really said"])
 
     def test_text_next_to_a_picture_is_kept_without_the_picture(self):
-        self.chat("s1", "cli", ("user", "\0json:" + json.dumps([{"type": "text", "text": "What kind of mushroom is this one?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJDREVG"}}])), ("assistant", "A chanterelle, most likely."))
+        self.chat("s1", "cli", ("user", [{"type": "text", "text": "What kind of mushroom is this one?"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJDREVG"}}]), ("assistant", "A chanterelle, most likely."))
         self.go(); self.assertEqual(self.firsts(), ["What kind of mushroom is this one?"]); self.assertNotIn("QUJDREVG", self.memory()[0][3])
 
     def test_keys_and_passwords_are_masked(self):
@@ -133,7 +134,8 @@ class ImportTests(Base):
 
     def forget(self, words, **who):
         p = self.provider("later", **who); found = json.loads(p.handle_tool_call("klava_mind_recall", {"query": words, "limit": 1}))["found"]
-        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]}))["forgotten"], 1); p.shutdown()
+        self.assertEqual(json.loads(p.handle_tool_call("klava_mind_forget", {"ids": [found[0]["id"]]}))["forgotten"], 1)
+        self.go(); self.assertEqual(len(p._store.hidden()), 1); self.assertEqual(p._store.erase([found[0]["id"]]), 1); p.shutdown()  # an import in between changes nothing
 
     def test_forgotten_stays_forgotten(self):
         self.chat("s1", "cli", *TEA, *KITE, ("user", "Who waters the plants on Monday?"), ("assistant", "Sam does, before lunch.")); self.go(); self.forget("surprise red kite"); self.go()
@@ -206,11 +208,23 @@ class ImportTests(Base):
         for word in ("smoky", "tea", "kite", "Robin", "778899"): self.assertNotIn(word, said)
 
     def test_hermes_history_is_not_changed(self):
-        self.chat("s1", "cli", *TEA); self.con.close(); before = (self.home / "state.db").read_bytes(); self.go(); self.assertEqual((self.home / "state.db").read_bytes(), before)
+        self.chat("s1", "cli", *TEA); self.hermes.close(); before = (self.home / "state.db").read_bytes(); self.go(); self.assertEqual((self.home / "state.db").read_bytes(), before)
 
-    def test_unknown_or_missing_history_is_refused(self):
-        self.con.execute("alter table sessions drop column chat_type"); self.con.commit(); self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "klava-mind" / "memory.sqlite").exists())
-        self.con.close(); (self.home / "state.db").unlink(); self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "state.db").exists())
+    def test_missing_or_broken_history_is_refused(self):
+        self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "state.db").exists())
+        (self.home / "state.db").write_bytes(b"this is not a database at all" * 200); self.assertNotEqual(self.go(), 0); self.assertFalse((self.home / "klava-mind" / "memory.sqlite").exists())
+
+    def test_changed_format_is_refused(self):
+        self.chat("s1", "cli", *TEA); con = sqlite3.connect(self.home / "state.db"); con.execute("alter table messages rename column observed to seen"); con.commit(); con.close()
+        self.assertNotEqual(self.go(), 0); self.assertIn("different form", self.said[-1]); self.assertFalse((self.home / "klava-mind" / "memory.sqlite").exists())
+
+    def test_owner_chats_from_every_local_surface_come_to_one_memory(self):
+        for n, source in enumerate(("cli", "tui", "gui", "local")): self.chat(source, source, *TEA, at=MAY + n * DAY, user_id="uid:501", chat_id=f"local-{n}", chat_type="dm", session_key=f"agent:main:local:dm:local-{n}")
+        self.chat("old", "cli", *KITE); self.go(); self.assertEqual([p for p, *_ in self.memory()], ["owner"] * 5)
+
+    def test_chats_before_a_reset_and_archived_ones_are_included(self):
+        self.chat("a", "cli", *TEA, end_reason="session_reset"); self.chat("b", "cli", *KITE, parent_session_id="a", lineage_kind=SessionLineageKind.RESET, at=MAY + DAY)
+        self.hermes.sessions.set_archived("a", True); self.go(); self.assertEqual(self.firsts(), [TEA[0][1], KITE[0][1]])
 
 
 if __name__ == "__main__":

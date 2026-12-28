@@ -15,9 +15,9 @@ Klava Mind        [2026-05-14] The accountant is Marta, she only answers before 
 - **Local.** One SQLite file and one small model on your CPU. No server, no API key, no telemetry
 - **No extra model calls.** Remembering and searching cost no tokens. Only the text it finds goes into the prompt
 - **Understands time.** "Ten days ago", "last month", "in August", in English and Russian
-- **Keeps people apart.** Everyone who writes to your agent has their own memory. A group chat has a separate one, so nothing said in private surfaces there
+- **Keeps people apart.** Everyone who writes to your agent has their own memory. A group chat has a separate one, so nothing said in private surfaces there. You are one person in the terminal and in the desktop app
 - **Quiet.** It offers a memory only when it is close enough, and says nothing on "ok" and "thanks"
-- **Forgets for real.** Ask it to forget something and the text is deleted, together with its search entries
+- **Forgets when you ask.** The turn is out of sight at once. Only you can erase it for good, or bring it back
 
 It is the first part of Klava, a personal agent that has been running every day since spring 2026. The memory grew there, on real conversations in Russian and English.
 
@@ -72,13 +72,24 @@ Uteke, agentmemory and gbrain are scored from the per-question results those pro
 
 The other systems are represented by the search results they published for this benchmark. Mem0 published answers instead, written by GPT-5: our judge gave them 94. On 100 questions these differences are within chance. Read it as "on par", not as a ranking.
 
+### Does an old answer come without the new one
+
+72 of the questions are about something that changed later. This is what the agent is shown on its own, before it replies:
+
+| | the old answer and the new one | only the old one |
+|---|---:|---:|
+| Klava Mind 0.2.4 | 24 | 21 |
+| **Klava Mind 0.3** | **60** | **1** |
+
+In 10 of the 72 it stays silent, before and now, and the agent has to look with `klava_mind_recall`.
+
 **Read these numbers with care**
 
 - The weight of dates was chosen on 100 of the 470 questions. On the other 370 the result is 98.6% and 90.8%. The rest of the ranking was tuned earlier on our own conversations
 - LongMemEval is in English and synthetic. Your conversations are neither
 - A difference of two or three points between systems can be chance
 
-The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row in a second, `run` does the whole search again.
+The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row and the table about old answers in a second, `run` does the whole search again.
 
 ## How it works
 
@@ -86,22 +97,31 @@ Every turn, your message with the reply, is saved at once as plain text. A backg
 
 A question is compared with each turn in four ways: opening and whole, by meaning and by words. The four scores are put on one scale and added up. If the question names a time, turns from those days move up.
 
-At most three turns are offered on their own. For more, the agent calls `klava_mind_recall`.
+When at least one turn is close enough, up to five are offered on their own, oldest first, so an old answer rarely comes without the newer one. For more, the agent calls `klava_mind_recall`.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `klava_mind_recall` | searches this person's past conversations |
-| `klava_mind_forget` | deletes turns by id, when you ask to forget something |
+| `klava_mind_forget` | puts turns out of sight by id, when you ask to forget something. Nothing is deleted |
+
+The agent has no tool that deletes memories. You delete them yourself, in a terminal:
+
+```bash
+hermes klava-mind erase        # shows what was forgotten, asks, deletes it for good
+hermes klava-mind restore 12   # brings turn 12 back
+```
+
+Hermes hides the commands of memory plugins while `plugins.isolation` is `host`. Memory itself works in both modes.
 
 ## Your data
 
 - Everything is in `klava-mind/` inside your Hermes home. On Linux and macOS the folder is readable only by you. On Windows it relies on the permissions of your user profile. It is not encrypted
-- `import` reads Hermes's own history file, `state.db`, and never writes to it. Hermes offers no public way for a memory plugin to do this, so if the format changes, the command stops and says so
+- `import` reads Hermes's own history file, `state.db`, and never writes to it. Hermes offers plugins like this one no other way to old conversations, so if the format changes, the command stops and says so
 - Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
-- `klava_mind_forget` erases the text and its search entries from the file. Only the time and the session stay, without a word of the text, so that `import` does not bring it back. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it
-- Conversations are saved in full. Common shapes of keys, links with a password in them and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you forget it
+- `hermes klava-mind erase` removes the text and its search entries from the file. Only the time and the session stay, without a word of the text, so that `import` does not bring it back. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it, and you can restore it
+- Conversations are saved in full. Common shapes of keys, links with a password in them and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you erase it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already
 - To start over, stop Hermes and delete the folder
 

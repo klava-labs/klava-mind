@@ -1,6 +1,6 @@
 """Remember the conversations that happened before the plugin.
 
-Hermes gives a memory plugin only the current session, so this reads its history file, ``state.db``, directly: read-only,
+Hermes gives an SDK plugin only the current session, so this reads its history file, ``state.db``, directly: read-only,
 and only when the person runs the command. The file says who wrote in each conversation, so everyone gets their own back.
 """
 from __future__ import annotations
@@ -56,7 +56,7 @@ class History:
         return set(SESSION) <= has("sessions") and set(MESSAGE) <= has("messages")
 
     def conversations(self) -> list[dict[str, Any]]:
-        rows = [dict(zip(SESSION, r)) for r in self.con.execute(f"select {','.join(SESSION)} from sessions order by rowid")]
+        rows = [dict(zip(SESSION, r)) for r in self.con.execute(f"select {','.join(SESSION)} from sessions order by started_at, rowid")]
         return [s for s in rows if s["source"] not in MACHINES and "_delegate_from" not in (s["model_config"] or "")]
 
     def exchanges(self, session: str) -> Iterator[tuple[float, float, str, str]]:
@@ -90,8 +90,7 @@ def run(home: Path, embedder: Any, say: Callable[[str], None], agree: Callable[[
     if not path.exists():
         say("There is no Hermes history here yet.")
         return 1
-    history = History(path)
-    store = None
+    history, store = History(path), None
     try:
         if not history.fits():
             say("This version of Hermes keeps its history in a different form. Nothing was read. Please update Klava Mind.")
@@ -121,6 +120,9 @@ def run(home: Path, embedder: Any, say: Callable[[str], None], agree: Callable[[
             store.embed_pending(embedder, each=lambda done: say(f"  {done} of {left}"))
         say("Done.")
         return 0
+    except sqlite3.DatabaseError as exc:
+        say(f"The history could not be read ({exc}). What is done stays. Run the command again to finish.")
+        return 1
     except KeyboardInterrupt:
         say("Stopped. What is done stays. Run the command again to finish.")
         return 130
