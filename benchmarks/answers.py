@@ -1,13 +1,15 @@
 """Do the answers come out right? 100 questions of LongMemEval_S, answered from what Klava Mind found and then marked.
 
-  python benchmarks/answers.py score                       count our own answers (a second)
-  python benchmarks/answers.py run DATASET OUT [TURNS] [N]  ask again with your model: TURNS is 20 (default) or fewer, N is how many questions
+  python benchmarks/answers.py score                               count our own answers (a second)
+  python benchmarks/answers.py run DATASET OUT [TURNS] [N] [facts]  ask again with your model: TURNS is 20 (default) or fewer, N is how many
+                                                                   questions, "facts" puts the facts we collected before the turns
 
 `run` talks to any OpenAI-compatible server and spends its tokens: about 8,700 per question with 20 turns, 4,500 with 9.
 Set MODEL, OPENAI_API_KEY and, for anything but OpenAI, OPENAI_BASE_URL. JUDGE is the model that marks, MODEL unless you set it.
 We used gpt-5.6-luna for both. Answers go to OUT as they come: run it again and it goes on from there.
 
-found.jsonl says which turns Klava Mind found, best first, so nothing has to be searched again. DATASET is the same file longmemeval.py takes.
+found.jsonl says which turns Klava Mind found, best first, so nothing has to be searched again. facts.jsonl holds the facts gpt-5.6-luna wrote
+down from those conversations with facts.py, up to 30,000 characters per request. DATASET is the same file longmemeval.py takes.
 """
 import json
 import os
@@ -42,8 +44,12 @@ def reading(question, found):
     return "\n\n".join(f"[{sessions[s][0]:%Y-%m-%d %H:%M}] {store.view(chr(10).join(t['content'] for t in sessions[s][1][n:n + 2]).strip())}" for s, n in found)
 
 
-def task(question, found):
-    return ANSWER.format(context=reading(question, found), question_date=question["question_date"], question=question["question"])
+def noted(facts):
+    return "Facts written down from these conversations, oldest first:\n" + "\n".join(f"[{day}] {fact}" for day, fact in facts) + "\n\n" if facts else ""
+
+
+def task(question, found, facts=()):
+    return ANSWER.format(context=noted(facts) + reading(question, found), question_date=question["question_date"], question=question["question"])
 
 
 def marked(text):
@@ -53,21 +59,22 @@ def marked(text):
     return labels == {"CORRECT"}
 
 
-def one(question, found):
-    answer = ask(os.environ["MODEL"], ("user", task(question, found)))
+def one(question, found, facts):
+    answer = ask(os.environ["MODEL"], ("user", task(question, found, facts)))
     mark = ask(os.environ.get("JUDGE") or os.environ["MODEL"], ("system", JUDGE_SYSTEM),
                ("user", JUDGE.format(question=question["question"], golden_answer=question["answer"], response=answer)))
     return {"id": question["question_id"], "answer": answer, "correct": marked(mark)}
 
 
-def run(dataset, out, turns=20, count=100):
+def run(dataset, out, turns=20, count=100, with_facts=False):
     out = Path(out)
     done = {json.loads(line)["id"] for line in open(out)} if out.exists() else set()
     found = {r["id"]: r["found"][:turns] for r in map(json.loads, open(HERE / "found.jsonl"))}
+    facts = {r["id"]: r["facts"] for r in map(json.loads, open(HERE / "facts.jsonl"))} if with_facts else {}
     wanted = set(list(found)[:count]) - done
     failed = 0
     with open(out, "a") as f, ThreadPoolExecutor(4) as pool:
-        for job in [pool.submit(one, q, found[q["question_id"]]) for q in json.load(open(dataset)) if q["question_id"] in wanted]:
+        for job in [pool.submit(one, q, found[q["question_id"]], facts.get(q["question_id"], ())) for q in json.load(open(dataset)) if q["question_id"] in wanted]:
             try:
                 f.write(json.dumps(job.result(), ensure_ascii=False) + "\n")
                 f.flush()
@@ -80,13 +87,15 @@ def run(dataset, out, turns=20, count=100):
 
 def score(path):
     rows = [json.loads(line) for line in open(path)]
-    print(f"{sum(r['correct'] for r in rows)} of {len(rows)} answers are right")
+    print(f"{sum(r['correct'] for r in rows)} of {len(rows)} answers are right ({path.name})")
 
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["run"] and len(sys.argv) > 3:
-        score(run(sys.argv[2], sys.argv[3], *map(int, sys.argv[4:6])))
+        numbers = [int(a) for a in sys.argv[4:] if a.isdecimal()]
+        score(run(sys.argv[2], sys.argv[3], *numbers, with_facts="facts" in sys.argv[4:]))
     elif sys.argv[1:2] == ["score"]:
         score(HERE / "answers.jsonl")
+        score(HERE / "answers-facts.jsonl")
     else:
         sys.exit(__doc__)

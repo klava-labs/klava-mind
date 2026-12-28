@@ -1,4 +1,4 @@
-"""`hermes klava-mind import`, `erase` and `restore`"""
+"""`hermes klava-mind import`, `erase`, `restore`, `model` and `learn`"""
 from __future__ import annotations
 
 import os
@@ -24,6 +24,57 @@ def erase(store: Any) -> int:
         return 0
     print(f"Erased {store.erase([i for i, *_ in hidden])}.")
     return 0
+
+
+def connect(home: Path, args: Any) -> int:
+    """Name the model that writes down facts. Everyone's conversations will go there, so only a person at a terminal can do it."""
+    import json
+
+    from .facts import allowed, load
+
+    path = home / "klava-mind" / "model.json"
+    if args.off:
+        path.unlink(missing_ok=True)
+        print("No model is connected. Facts that are written down already stay.")
+        return 0
+    if not args.url:
+        now = load(path.parent)
+        print(f"{now['model']} at {now['url']}" if now else "No model is connected. Memory works without one.")
+        return 0
+    if not args.name or not allowed(args.url):
+        print("Give an address and a model, like: http://localhost:11434/v1 qwen3:14b\nThe address must be on this machine or start with https.")
+        return 1
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("Run this in a terminal: it decides where conversations are sent.")
+        return 1
+    if not answer(f"`hermes klava-mind learn` will send the conversations of everyone who writes to your agent to {args.url}. Go on?"):
+        print("Nothing was changed.")
+        return 0
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.write_text(json.dumps({"url": args.url, "model": args.name}), "utf-8")
+    path.chmod(0o600)
+    print("Connected. Run `hermes klava-mind learn` now or every night.")
+    return 0
+
+
+def learn(home: Path) -> int:
+    from . import facts
+    from .embed import Embedder
+    from .store import Store
+
+    model = facts.load(home / "klava-mind")
+    if not model or not facts.allowed(model["url"]):
+        print("No model is connected. See `hermes klava-mind model --help`.")
+        return 1
+    store = Store(home / "klava-mind" / "memory.sqlite")
+    try:
+        print(f"Done, {facts.learn(store, Embedder(home / 'klava-mind' / 'model'), lambda system, user: facts.ask(model['url'], model['model'], system, user), print)} new facts.")
+        return 0
+    except KeyboardInterrupt:
+        print("Stopped. What is written down stays.")
+        return 130
+    finally:
+        store.close()
 
 
 def command(args: Any) -> None:
@@ -54,7 +105,9 @@ def command(args: Any) -> None:
             sys.exit(erase(store) if what == "erase" else 0)
         finally:
             store.close()
-    print("Usage: hermes klava-mind import [--yes] | erase | restore ID [ID ...]")
+    if what in ("model", "learn"):
+        sys.exit(connect(home, args) if what == "model" else learn(home))
+    print("Usage: hermes klava-mind import [--yes] | erase | restore ID [ID ...] | model [URL NAME | --off] | learn")
 
 
 def register_cli(subparser: Any) -> None:
@@ -64,4 +117,9 @@ def register_cli(subparser: Any) -> None:
     commands.add_parser("erase", help="Show what was forgotten and delete it for good")
     back = commands.add_parser("restore", help="Bring forgotten turns back")
     back.add_argument("ids", type=int, nargs="+", metavar="ID", help="numbers from `erase`")
+    which = commands.add_parser("model", help="Connect a model that writes down facts (optional)")
+    which.add_argument("url", nargs="?", metavar="URL", help="an OpenAI-compatible address, for Ollama http://localhost:11434/v1")
+    which.add_argument("name", nargs="?", metavar="NAME", help="the model there")
+    which.add_argument("--off", action="store_true", help="disconnect it")
+    commands.add_parser("learn", help="Write down facts from new conversations with the connected model")
     subparser.set_defaults(func=command)

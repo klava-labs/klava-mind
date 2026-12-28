@@ -42,6 +42,22 @@ It counts what it found and asks before it starts. Everyone who wrote to your ag
 
 You can stop and go on later, and running it again adds nothing twice. Search by words works at once. Preparing search by meaning takes up to two minutes per thousand turns on an M4 Mac, longer on a small server.
 
+## With a model, if you like
+
+Klava Mind works without a language model, and nothing below is needed. If you have one at hand, it can also write down facts: short dated statements like "Spent 320 dollars on tyres". They help with questions that span many conversations, "how much did I spend in all".
+
+```bash
+hermes klava-mind model http://localhost:11434/v1 qwen3:14b   # Ollama here, any OpenAI-compatible address works
+hermes klava-mind learn                                       # reads what is new and writes down facts
+```
+
+Run `learn` whenever you like, or every night from cron. It reads each turn once. `klava_mind_recall` then shows up to 20 facts next to the turns.
+
+- The first command warns you that everyone's conversations will be sent to that address, and only works in a terminal. The address must be on your machine or start with `https`. Models that need a key are not supported yet
+- Every fact belongs to a turn. Forget the turn and its facts are out of sight, erase it and they are gone
+- A model can get things wrong. The turns stay as they were, and the agent is told that they count more
+- Give the model room for about 8,000 tokens: Ollama's default context can be too short
+
 ## How well does it find things
 
 [LongMemEval](https://arxiv.org/abs/2410.10813) hides the answer to a question in about 48 past conversations. This table asks one thing: are the conversations with the answer among the first five found? 470 questions, no language model involved.
@@ -65,10 +81,13 @@ Uteke, agentmemory and gbrain are scored from the per-question results those pro
 |---|---:|---:|
 | Maasv | 96 | 3,900 |
 | **Klava Mind, 20 turns** | **94** | 8,200 |
+| **Klava Mind, 9 turns and facts** (needs a model) | **94** | 4,700 |
 | Hindsight | 94 | 43,300 |
 | CPersona | 93 | 4,300 |
 | ThreadAtlas | 91 | 4,200 |
 | **Klava Mind, 9 turns** | **90** | 4,000 |
+
+Two rows work without a model. For the third, gpt-5.6-luna had written down facts from the conversations first, as `learn` does. Facts give the answers of 20 turns for about half the reading. They helped most where something has to be added up across conversations (25 of 29 instead of 21), and with 20 turns they add almost nothing (95). A smaller model will write poorer facts, we have not measured that.
 
 The other systems are represented by the search results they published for this benchmark. Mem0 published answers instead, written by GPT-5: our judge gave them 94. On 100 questions these differences are within chance. Read it as "on par", not as a ranking.
 
@@ -119,7 +138,7 @@ Both work only in a terminal, so that an agent cannot show what you forgot to so
 
 - Everything is in `klava-mind/` inside your Hermes home. On Linux and macOS the folder is readable only by you. On Windows it relies on the permissions of your user profile. It is not encrypted
 - `import` reads Hermes's own history file, `state.db`, and never writes to it. Hermes offers plugins like this one no other way to old conversations, so if the format changes, the command stops and says so
-- Network: only the one model download. What memory finds goes to the model you talk to, like the rest of the prompt
+- Network: only the one model download, unless you connect a model for facts yourself. What memory finds goes to the model you talk to, like the rest of the prompt
 - `hermes klava-mind erase` removes the text and its search entries from the file. Only the time and the session stay, without a word of the text, so that `import` does not bring it back. Your backups and Hermes's own session history are separate. In a group chat the memory belongs to the chat, so anyone there can ask to forget something said in it, and you can restore it
 - Conversations are saved in full. Common shapes of keys, links with a password in them and `password: …` are masked during import, but a password in plain prose is not recognized and stays until you erase it
 - To share one memory between your accounts, list them in `klava-mind/people.json`: `{"telegram:user:123456": "owner"}`. The command line is `owner` already

@@ -34,6 +34,7 @@ def scaled(s: np.ndarray, dense: bool) -> np.ndarray:
     return np.clip((s - floor) / (float(s.max()) - floor + 1e-6), 0, 1)
 
 
+FACTS = 20                 # facts shown next to what the search tool found
 SURE, AGREED = 0.86, 0.84  # similarity that counts on its own / together with the keyword search
 FIRST, SHOWN = 3, 5        # how many of the best may decide that memory speaks at all; how many it then offers at most
 NEAR = 0.08                # how far behind the closest turn its neighbours may be
@@ -91,3 +92,11 @@ class Searcher:
                  if (not exclude or sessions[n] != exclude) and (q is not None or total[n] > 0)][:k]
         return [Hit(int(ids[n]), sessions[n], at[n], round(float(total[n]), 4), round(float(near[n]), 4),
                     agree and n == int(np.argmax(near))) for n in order]
+
+    def facts(self, query: str, person: str, hits: list[Hit]) -> list[tuple[int, str, str]]:
+        """(turn, when it was said, the fact) closest to the question, from the conversations the search has found, oldest first."""
+        rows = self.store.facts(person, list(dict.fromkeys(h.session for h in hits))) if hits and self.embedder.ready() else []
+        if not rows:
+            return []
+        near = np.vstack([np.frombuffer(r[3], np.float32) for r in rows]) @ self.embedder.query(query)
+        return [rows[n][:3] for n in sorted(np.argsort(-near, kind="stable")[:FACTS], key=lambda n: (rows[n][1], n))]
