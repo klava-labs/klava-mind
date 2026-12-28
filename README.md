@@ -59,7 +59,7 @@ Uteke, agentmemory and gbrain are scored from the per-question results those pro
 
 ### And do the answers come out right
 
-100 random questions from the same set. One model (gpt-5.6-luna) answered from what each memory had found, and one judge marked every answer.
+100 random questions from the same set. One model (gpt-5.6-luna) answered from what each memory had found, and the same model marked every answer against the right one, with the wording of [OmniMemEval](https://github.com/MemTensor/OmniMemEval).
 
 | | right answers | tokens read per question |
 |---|---:|---:|
@@ -89,7 +89,7 @@ In 10 of the 72 it stays silent, before and now, and the agent has to look with 
 - LongMemEval is in English and synthetic. Your conversations are neither
 - A difference of two or three points between systems can be chance
 
-The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row and the table about old answers in a second, `run` does the whole search again.
+The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python benchmarks/longmemeval.py score` recomputes our row and the table about old answers in a second, `run` does the whole search again. `python benchmarks/answers.py run` asks the 100 questions again with any model you have. A model never answers twice in the same words, so expect a few points of difference either way.
 
 ## How it works
 

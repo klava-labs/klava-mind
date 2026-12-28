@@ -26,6 +26,11 @@ def score(rows):
         print(f"{title:28}{len(group):4}  " + "  ".join(cells))
 
 
+def when(s):
+    """2023/05/23 (Tue) 02:14, the way the dataset writes it"""
+    return datetime.strptime(s[:10] + s[-6:], "%Y/%m/%d %H:%M").replace(tzinfo=timezone.utc)
+
+
 def plugin(*modules):
     pkg = sys.modules.setdefault("klava_mind_bench", types.ModuleType("klava_mind_bench"))
     pkg.__path__ = [str(HERE.parent)]
@@ -45,7 +50,6 @@ def score_offers(rows):
 
 def run(dataset, model_dir, count=None):
     store, search, embed = plugin("store", "search", "embed")
-    when = lambda s: datetime.strptime(s[:10] + s[-6:], "%Y/%m/%d %H:%M").replace(tzinfo=timezone.utc)  # noqa: E731
     model, rows = embed.Embedder(model_dir, threads=0), []
     questions = [q for q in json.load(open(dataset)) if not q["question_id"].endswith("_abs")]  # these have no evidence to find
     for q in questions[:count]:
