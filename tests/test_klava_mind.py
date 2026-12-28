@@ -243,8 +243,9 @@ class ProviderTests(Base):
         import argparse, contextlib, importlib, io
         cli = importlib.import_module(KM.__name__ + ".cli"); parser = argparse.ArgumentParser(); cli.register_cli(parser); out = io.StringIO()
         with mock.patch.dict(os.environ, {"HERMES_HOME": str(self.home)}), mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", side_effect=lambda q: (out.write(q), says)[1]), contextlib.redirect_stdout(out):
-            stdin.isatty.return_value = tty; args = parser.parse_args(argv)
-            with contextlib.suppress(SystemExit): args.func(args)
+            stdin.isatty.return_value = tty; out.isatty = lambda: tty; args = parser.parse_args(argv)
+            try: args.func(args)
+            except SystemExit as e: out.write(e.code if isinstance(e.code, str) else "")
         return out.getvalue()
 
     def test_only_a_person_at_a_terminal_erases_for_good(self):
@@ -252,13 +253,19 @@ class ProviderTests(Base):
         q = self.provider("q", platform="telegram", user_id="2", chat_type="dm"); q.sync_turn("My surprise gift for Bob is a telescope", "I will keep it secret."); self.settle(q)
         p.handle_tool_call("klava_mind_forget", {"ids": [1]}); q.handle_tool_call("klava_mind_forget", {"ids": [3]})
         raw = lambda: b"".join(f.read_bytes() for f in (self.home / "klava-mind").iterdir() if f.is_file())  # noqa: E731
-        for kw in ({"tty": False}, {"says": ""}, {"says": "n"}): out = self.cli("erase", **kw); self.assertIn("xylophonequartz", out); self.assertNotIn("telescope", out); self.assertIn(b"xylophonequartz", raw())
+        out = self.cli("erase", tty=False); self.assertNotIn("xylophonequartz", out); self.assertIn("terminal", out); self.assertIn(b"xylophonequartz", raw())  # an agent could read it out in someone else's chat
+        for kw in ({"says": ""}, {"says": "n"}): out = self.cli("erase", **kw); self.assertIn("xylophonequartz", out); self.assertNotIn("telescope", out); self.assertIn(b"xylophonequartz", raw())
         self.assertIn("Erased 2", self.cli("erase", says="y")); self.assertNotIn(b"xylophonequartz", raw()); self.assertNotIn(b"telescope", raw()); self.assertIn("Nothing", self.cli("erase"))
         self.assertEqual([i for i, in p._store.con().execute("select id from turns")], [2])
         with self.assertRaises(SystemExit): self.cli("erase", "--yes")
 
     def test_restore_from_the_command_line(self):
-        p = self.provider(platform="cli"); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); p.handle_tool_call("klava_mind_forget", {"ids": [1]}); self.assertIn("Restored 1", self.cli("restore", "1", "7")); self.assertEqual(p._store.hidden(), [])
+        p = self.provider(platform="cli"); p.sync_turn("Remember the blue bicycle in the cellar", "I will."); p.handle_tool_call("klava_mind_forget", {"ids": [1]}); self.assertNotIn("Restored", self.cli("restore", "1", tty=False)); self.assertEqual(len(p._store.hidden()), 1)
+        self.assertIn("Restored 1", self.cli("restore", "1", "7")); self.assertEqual(p._store.hidden(), [])
+
+    def test_remembered_text_cannot_drive_the_terminal(self):
+        p = self.provider(platform="cli"); p.sync_turn("Look at \x1b[2J\x1b]0;gotcha\x07 this \u202e strange \x9b31m note", "I see."); p.handle_tool_call("klava_mind_forget", {"ids": [1]}); out = self.cli("erase", says="n")
+        self.assertIn("strange", out); self.assertTrue(all(c.isprintable() or c == "\n" for c in out), repr(out))
 
     def test_tells_how_many_memories_it_offered(self):
         p = self.provider(); self.assertIsNone(p.recall_status()); p.sync_turn("We decided to host the shop in Frankfurt", "Noted, Frankfurt it is."); self.settle(p)
@@ -269,8 +276,8 @@ class ProviderTests(Base):
         for ctx in ("subagent", "cron", "flush"): self.provider(ctx, agent_context=ctx)
         time.sleep(.1); self.assertEqual(self.model.loads, 0)
 
-    def test_an_existing_folder_keeps_its_rights(self):
-        folder = self.home / "klava-mind"; folder.mkdir(); folder.chmod(0o750); self.provider(); self.assertEqual(folder.stat().st_mode & 0o777, 0o750)
+    def test_an_open_folder_is_closed(self):
+        folder = self.home / "klava-mind"; folder.mkdir(); folder.chmod(0o777); self.provider(); self.assertEqual(folder.stat().st_mode & 0o777, 0o700)
 
     def test_broken_people_file_stops_memory_instead_of_guessing(self):
         (self.home / "klava-mind").mkdir()

@@ -113,7 +113,7 @@ hermes klava-mind erase        # shows what was forgotten, asks, deletes it for 
 hermes klava-mind restore 12   # brings turn 12 back
 ```
 
-Hermes hides the commands of memory plugins while `plugins.isolation` is `host`. Memory itself works in both modes.
+Both work only in a terminal, so that an agent cannot show what you forgot to someone else. Hermes hides the commands of memory plugins while `plugins.isolation` is `host`. Memory itself works in both modes.
 
 ## Your data
 

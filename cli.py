@@ -17,11 +17,8 @@ def erase(store: Any) -> int:
         print("Nothing is waiting to be erased.")
         return 0
     for i, person, at, text in hidden:
-        words = " ".join(text.split()) if person == "owner" else "(from someone else's memory)"
+        words = "".join(c if c.isprintable() else "?" for c in " ".join(text.split())) if person == "owner" else "(from someone else's memory)"
         print(f"{i:>6}  {at[:10]}  {words[:100]}{'…' if len(words) > 100 else ''}")
-    if not sys.stdin.isatty():
-        print("Run this in a terminal to erase them.")
-        return 1
     if not answer(f"Erase {len(hidden)} forgotten turns for good, each message together with its reply? This cannot be undone."):
         print("Nothing was erased.")
         return 0
@@ -46,6 +43,8 @@ def command(args: Any) -> None:
 
         sys.exit(run(home, Embedder(home / "klava-mind" / "model"), print, agree))
     if what in ("erase", "restore"):
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):  # an agent would show one person's words in another's chat
+            sys.exit(f"`hermes klava-mind {what}` is for you, not for the agent: run it in a terminal.")
         from .store import Store
 
         store = Store(home / "klava-mind" / "memory.sqlite")

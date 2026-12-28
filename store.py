@@ -41,8 +41,8 @@ class Store:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
-        if not self.path.parent.exists():
-            self.path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.chmod(0o700)
         os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))  # before SQLite: its -wal and -shm copy these rights
         self.path.chmod(0o600)
         self._local, self._write, self._all = threading.local(), threading.Lock(), set()
