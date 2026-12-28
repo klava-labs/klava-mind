@@ -54,7 +54,8 @@ hermes klava-mind learn                                       # reads what is ne
 Run `learn` whenever you like, or every night from cron. It reads each turn once. `klava_mind_recall` then shows up to 20 facts next to the turns.
 
 - The first command warns you that everyone's conversations will be sent to that address, and only works in a terminal. The address must be on your machine or start with `https`. Models that need a key are not supported yet
-- Every fact belongs to a turn. Forget the turn and its facts are out of sight, erase it and they are gone
+- Every fact points at the turn it came from. Forget a turn and the facts written down in the same reading are deleted at once, the next `learn` reads the other turns again
+- Common shapes of keys and passwords are masked before anything is sent
 - A model can get things wrong. The turns stay as they were, and the agent is told that they count more
 - Give the model room for about 8,000 tokens: Ollama's default context can be too short
 

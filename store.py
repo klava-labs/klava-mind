@@ -26,7 +26,8 @@ create virtual table if not exists full_words using fts5(stems, content='', cont
 create table if not exists hidden(id integer primary key, at text not null);
 create table if not exists facts(id integer primary key autoincrement, turn integer not null, text text not null, vec blob not null);
 create index if not exists facts_turn on facts(turn);
-create table if not exists read_turns(id integer primary key);
+create table if not exists read_in(turn integer primary key, reading integer not null);
+create index if not exists read_in_reading on read_in(reading);
 create table if not exists forgotten(person text not null, session text not null, at text not null);
 create table if not exists state(one integer primary key check(one=1), version integer not null);
 insert or ignore into state values(1, 0);
@@ -114,9 +115,13 @@ class Store:
         """Put turns out of sight: only the person's own, and only until they are restored or erased."""
         with self._write, self.con() as con:
             at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            n = sum(con.execute("insert or ignore into hidden select id, ? from turns where id=? and person=?", (at, i, person)).rowcount for i in ids)
+            gone = [i for i in ids if con.execute("insert or ignore into hidden select id, ? from turns where id=? and person=?", (at, i, person)).rowcount]
+            for i in gone:
+                same = [t for t, in con.execute("select turn from read_in where reading=(select reading from read_in where turn=?)", (i,))]
+                con.executemany("delete from facts where turn=?", [(t,) for t in same])
+                con.executemany("delete from read_in where turn=?", [(t,) for t in same])
             self._changed(con)
-        return n
+        return len(gone)
 
     def hidden(self) -> list[tuple[int, str, str, str]]:
         return self.con().execute("select id, person, turns.at, text from turns join hidden using(id) order by id").fetchall()
@@ -136,7 +141,7 @@ class Store:
             for i in ids:
                 if con.execute("delete from hidden where id=?", (i,)).rowcount:
                     con.execute("insert into forgotten select person, session, at from turns where id=?", (i,))
-                    for table, key in (("facts", "turn"), ("read_turns", "id"), ("turns", "id"), ("head_words", "rowid"), ("full_words", "rowid")):
+                    for table, key in (("turns", "id"), ("head_words", "rowid"), ("full_words", "rowid")):
                         con.execute(f"delete from {table} where {key}=?", (i,))
                     n += 1
             for table in ("head_words", "full_words"):
@@ -151,14 +156,20 @@ class Store:
         return [p for p, in self.con().execute("select distinct person from turns order by person")]
 
     def unread(self, person: str) -> list[tuple[int, str, str]]:
-        return self.con().execute("select id, at, text from turns where person=? and id not in (select id from read_turns) and id not in (select id from hidden) order by id", (person,)).fetchall()
+        return self.con().execute("select id, at, text from turns where person=? and id not in (select turn from read_in) and id not in (select id from hidden) order by id", (person,)).fetchall()
 
-    def learned(self, turns: list[int], facts: list[tuple[int, str]], vecs) -> None:
+    def learned(self, turns: list[int], facts: list[tuple[int, str]], vecs) -> bool:
+        """Keep the facts of one reading. Not if, while the model was reading, a turn was forgotten or another run read it."""
         with self._write, self.con() as con:
-            # while the model was reading, a turn may have been forgotten, or read by another run
-            new = {i for i in turns if con.execute("insert or ignore into read_turns select id from turns where id=? and id not in (select id from hidden)", (i,)).rowcount}
-            con.executemany("insert into facts(turn, text, vec) values(?,?,?)", [(turn, words, vec.tobytes()) for (turn, words), vec in zip(facts, vecs) if turn in new])
+            con.execute("begin immediate")
+            free = "id not in (select turn from read_in) and id not in (select id from hidden)"
+            if con.execute(f"select count(*) from turns where id in ({','.join('?' * len(turns))}) and {free}", turns).fetchone()[0] != len(turns):
+                return False
+            reading = con.execute("select coalesce(max(reading), 0) + 1 from read_in").fetchone()[0]
+            con.executemany("insert into read_in values(?,?)", [(i, reading) for i in turns])
+            con.executemany("insert into facts(turn, text, vec) values(?,?,?)", [(turn, words, vec.tobytes()) for (turn, words), vec in zip(facts, vecs)])
             self._changed(con)
+        return True
 
     def facts(self, person: str, sessions: list[str]) -> list[tuple[int, str, str, bytes]]:
         """(turn, when it was said, the fact, its vector) from these conversations of this person."""

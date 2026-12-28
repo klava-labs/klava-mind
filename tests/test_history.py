@@ -104,7 +104,8 @@ class ImportTests(Base):
         for n, line in enumerate((f"DB_PASSWORD={v}", f"AWS_SECRET_ACCESS_KEY={v}", f"client_secret: {v}", f'"accessToken": "{v}"', f"Authorization: Bearer {v}", f"curl -H 'authorization: Basic {v}'", f"postgres://bob:{v}@db.example/shop",
                                   f"my password is {v}", f"password is: {v}", "sk_" + f"live_{v}", "glpat" + f"-{v}", "ASIA" + "QWERTYUIOP123456", f"пароль: {v}")):
             self.assertNotIn(v, history.mask("note " + line + " end"), line); self.assertNotIn("QWERTYUIOP123456", history.mask(line)); self.assertTrue(history.mask("note " + line).startswith("note "))
-        for harmless in ("The secretary: Anna, room 5", "keyboard: the blue one", "We talked about tokens and passwords today", "http://example.com:8080/a@b"): self.assertEqual(history.mask(harmless), harmless)
+        for line in ("Authorization: Basic dXNlcjpwYXNzd29yZA==", "authorization: bearer abcdefghijklmnop", "'Authorization': 'Bearer abcdefghijklmnop'", "send Basic dXNlcjpwYXNz1A with it", "use bearer abcDEF123456 there"): self.assertIn("***", history.mask(line), line); self.assertNotRegex(history.mask(line), "dXNl|abcdef|abcDEF")
+        for harmless in ("I want to learn basic Japanese phrases", "Basic Techniques, basic introduction.", "the bearer certificates", "https://example.com/ris" + "k-factors-in-patients-with-mild-hypertension", "as" + "k-when-interviewing-someone-for-a-role", "The secretary: Anna, room 5", "keyboard: the blue one", "We talked about tokens and passwords today", "http://example.com:8080/a@b"): self.assertEqual(history.mask(harmless), harmless)
 
     def test_every_name_with_every_way_to_write_it(self):
         names = ("password", "DB_PASSWORD", "db-password", "clientSecret", "secret", "api key", "API_KEY", "access_token", "token", "AWS_SECRET_ACCESS_KEY", "SECRET_KEY_BASE", "private_key", "pwd",

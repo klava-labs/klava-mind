@@ -1,7 +1,8 @@
 """Facts, for those who have a model at hand: short statements written down from the turns, so that a question about many
 conversations ("how much did I spend in all") is answered from a list instead of a pile of text.
 
-The turns stay what memory rests on. A fact only points at the turn it came from and disappears with it.
+The turns stay what memory rests on. A fact points at the turn it came from. The model may have put it under the wrong one,
+so when a turn is forgotten, everything written down in the same reading goes, and the other turns are read again.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .history import mask
 from .people import plain
 from .store import Store, view
 
@@ -56,7 +58,7 @@ def parse(text: str, turns: set[int]) -> list[tuple[int, str]]:
     out: dict[int, list[str]] = {}
     for fact in listed:
         turn, words = (fact.get("turn"), fact.get("text")) if isinstance(fact, dict) else (None, None)
-        words = " ".join(plain(words).split())[:500]
+        words = mask(" ".join(plain(words).split()))[:500]
         if str(turn).isdecimal() and int(turn) in turns and words and len(out.setdefault(int(turn), [])) < PER_TURN:
             out[int(turn)].append(words)
     return [(turn, words) for turn, listed_words in out.items() for words in dict.fromkeys(listed_words)]
@@ -67,7 +69,8 @@ def batches(turns: list[tuple[int, str, str]], size: int) -> list[list[tuple[int
     out: list[list[tuple[int, str]]] = []
     room = 0
     for turn, at, text in turns:
-        shown = f"### turn {turn}, {at[:10]}\n{_HEADING.sub('> ', view(text))}\n"
+        text = view(mask("\n".join(text.splitlines())))  # keys and passwords are masked before a cut could hide their shape
+        shown = f"### turn {turn}, {at[:10]}\n{_HEADING.sub('> ', text)}\n"
         if len(shown) > room:
             out.append([])
             room = size
@@ -95,9 +98,9 @@ def learn(store: Store, embedder: Any, model: Callable[[str, str], str], say: Ca
                     return added
                 continue
             failed = 0
-            store.learned(ids, facts, embedder.passages([words for _, words in facts]) if facts else [])
-            added += len(facts)
-            say(f"{len(ids)} turns read, {len(facts)} facts")
+            if store.learned(ids, facts, embedder.passages([words for _, words in facts]) if facts else []):
+                added += len(facts)
+                say(f"{len(ids)} turns read, {len(facts)} facts")
     return added
 
 

@@ -22,11 +22,12 @@ MACHINES = ("cron", "webhook", "tool", "oneshot", "kanban", "subagent", "batch",
 SESSION = ("id", "source", "user_id", "chat_id", "chat_type", "session_key", "parent_session_id", "end_reason", "model_config")
 MESSAGE = ("session_id", "role", "content", "timestamp", "active", "compacted", "observed", "_compressed_summary", "display_kind")
 # Hermes masks secrets in what it hands to a memory plugin. Its history file is raw, so the common shapes are masked here.
-SECRET = re.compile(r"sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
+SECRET = re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
                     r"|xox[a-z]-[\w-]{10,}|AIza[\w-]{30,}|hf_[A-Za-z0-9]{20,}|\b\d{8,10}:AA[\w-]{30,}|eyJ[\w-]{10,2000}\.[\w-]{10,4000}\.[\w-]{10,2000}"
                     r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:[^-]|-(?!----))*(?:-----END [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)?")
 IN_LINK = re.compile(r"((?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^/\s:@]{0,100}:)\S{1,300}@|(://[^/\s:@]{0,100}:)[^/\s]{1,300}@")
-SCHEME = re.compile(r"(?i)\b((?:bearer|basic)\s+)[\w.~+/=-]{8,}")
+# after "Authorization" anything is a secret, elsewhere only what does not look like a word: people learn basic Japanese
+SCHEME = re.compile(r"(?i)(\bauthorization[\"']{0,2}\s{0,5}[:=]\s{0,5}[\"']{0,2}(?:bearer|basic)\s{1,5}|\b(?:bearer|basic)\s{1,5}(?=[\w.~+/-]{0,200}[\d=]))[\w.~+/=-]{8,}")
 NAMED = re.compile(r"""(?i)((?<![\w-])[\w-]{0,40}(?:password|passwd|pwd|passphrase|secret|token|api[ _-]?key|access[_-]?key|private[_-]?key|парол\w{0,5}|токен\w{0,5})(?:[_-]\w{1,20}){0,3}\\?["']?"""
                    r"""\s{0,5}(?:is\s{0,5}[:=]?\s{1,5}|[:=]\s{0,5}))(\\?"[^"]*"\S*|\\?'[^']*'\S*|\S+)""")
 
