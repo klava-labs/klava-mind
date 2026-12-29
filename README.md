@@ -68,11 +68,15 @@ Run `learn` whenever you like, or every night from cron. It reads each turn once
 | **Klava Mind** | **98.9%** | **91.7%** |
 | Uteke 0.24.0 | 98.3% | 87.9% |
 | MemPalace, raw | 96.6% | 85.7% |
+| Mnemosyne 4.2.5, by words and meaning | 96.6% | 85.5% |
+| Mnemosyne 4.2.5, by words | 95.3% | 81.1% |
 | agentmemory, BM25 part | 96.2% | 84.7% |
 | gbrain 0.48.2, OpenAI embeddings | 98.7% | 93.4% |
 | gbrain 0.48.2, plus a hosted reranker | 99.8% | 95.5% |
 
 Uteke, agentmemory and gbrain are scored from the per-question results those projects published. MemPalace is a recount [published by Uteke](https://github.com/codecoradev/uteke#benchmarks).
+
+We ran Mnemosyne ourselves, with its own code and search model. It got every message of both sides in full and searched all conversations at once, which is more than its Hermes plugin does by default. Its nightly summaries need a language model and were not part of this. You can [repeat the run](benchmarks/versus_mnemosyne.py).
 
 ### And do the answers come out right
 
