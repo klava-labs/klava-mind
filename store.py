@@ -28,6 +28,14 @@ create table if not exists facts(id integer primary key autoincrement, turn inte
 create index if not exists facts_turn on facts(turn);
 create table if not exists read_in(turn integer primary key, reading integer not null);
 create index if not exists read_in_reading on read_in(reading);
+create table if not exists notes(id integer primary key autoincrement, turn integer not null, text text not null);
+create index if not exists notes_turn on notes(turn);
+create table if not exists heard_in(turn integer primary key, reading integer not null);
+create index if not exists heard_in_reading on heard_in(reading);
+create table if not exists rules(id integer primary key autoincrement, person text not null, text text not null);
+create table if not exists rests_on(rule integer not null, turn integer not null);
+create table if not exists dropped(person text not null, text text not null, unique(person, text));
+create table if not exists unsettled(person text primary key, version integer not null);
 create table if not exists forgotten(person text not null, session text not null, at text not null);
 create table if not exists state(one integer primary key check(one=1), version integer not null);
 insert or ignore into state values(1, 0);
@@ -124,6 +132,12 @@ class Store:
                 same = [i] + [t for t, in con.execute("select turn from read_in where reading=(select reading from read_in where turn=?)", (i,))]
                 con.executemany("delete from facts where turn=?", [(t,) for t in same])
                 con.executemany("delete from read_in where turn=?", [(t,) for t in same])
+                same = [i] + [t for t, in con.execute("select turn from heard_in where reading=(select reading from heard_in where turn=?)", (i,))]
+                for t in same:
+                    if con.execute("delete from notes where turn=?", (t,)).rowcount:
+                        self._unsettle(con, person)
+                    con.execute("delete from heard_in where turn=?", (t,))
+                    self._unrule(con, "id in (select rule from rests_on where turn=?)", (t,))
             self._changed(con)
         return len(gone)
 
@@ -179,6 +193,65 @@ class Store:
         """(turn, when it was said, the fact, its vector) from these conversations of this person."""
         return self.con().execute(f"select turn, at, facts.text, vec from facts join turns on turns.id=turn where person=? and session in ({','.join('?' * len(sessions))}) "
                                   "and turn not in (select id from hidden) order by facts.id", (person, *sessions)).fetchall()
+
+    # -- rules, likewise (see rules.py) -----------------------------------------
+
+    @staticmethod
+    def _unsettle(con: sqlite3.Connection, person: str) -> None:
+        """This person's notes are no longer the ones the rules were made of."""
+        con.execute("insert into unsettled values(?, 1) on conflict(person) do update set version = version + 1", (person,))
+
+    @staticmethod
+    def _unrule(con: sqlite3.Connection, where: str, values: tuple) -> int:
+        n = con.execute(f"delete from rules where {where}", values).rowcount
+        con.execute("delete from rests_on where rule not in (select id from rules)")
+        return n
+
+    def unheard(self, person: str) -> list[tuple[int, str, str]]:
+        return self.con().execute("select id, at, text from turns where person=? and id not in (select turn from heard_in) and id not in (select id from hidden) order by id", (person,)).fetchall()
+
+    def heard(self, turns: list[int], notes: list[tuple[int, str]]) -> bool:
+        """Keep the notes of one reading, under the same conditions as facts."""
+        with self._write, self.con() as con:
+            con.execute("begin immediate")
+            free = "id not in (select turn from heard_in) and id not in (select id from hidden)"
+            people = con.execute(f"select person, count(*) from turns where id in ({','.join('?' * len(turns))}) and {free} group by person", turns).fetchall()
+            if sum(n for _, n in people) != len(turns):
+                return False
+            reading = con.execute("select coalesce(max(reading), 0) + 1 from heard_in").fetchone()[0]
+            con.executemany("insert into heard_in values(?,?)", [(i, reading) for i in turns])
+            con.executemany("insert into notes(turn, text) values(?,?)", notes)
+            for person, _ in people if notes else []:
+                self._unsettle(con, person)
+        return True
+
+    def notes_to_settle(self, person: str) -> tuple[int | None, list[tuple[int, str, str, str]]]:
+        """(version, [(turn, session, when, note)]) if the notes changed since the rules were made, else (None, [])."""
+        version = self.con().execute("select version from unsettled where person=?", (person,)).fetchone()
+        return (version[0], self.con().execute("select turn, session, at, notes.text from notes join turns on turns.id=turn where person=? and turn not in (select id from hidden) order by turn, notes.id", (person,)).fetchall()) if version else (None, [])
+
+    def settle(self, person: str, version: int, rules: list[tuple[str, list[int]]]) -> bool:
+        """Put the new list in place of the old one. Not if the notes changed while the model was thinking."""
+        with self._write, self.con() as con:
+            con.execute("begin immediate")
+            if not con.execute("delete from unsettled where person=? and version=?", (person, version)).rowcount:
+                return False
+            self._unrule(con, "person=?", (person,))
+            for text, turns in rules:
+                rule = con.execute("insert into rules(person, text) values(?,?)", (person, text)).lastrowid
+                con.executemany("insert into rests_on values(?,?)", [(rule, t) for t in turns])
+        return True
+
+    def rules(self, person: str) -> list[tuple[int, str]]:
+        return self.con().execute("select id, text from rules where person=? order by id", (person,)).fetchall()
+
+    def dropped(self, person: str) -> list[str]:
+        return [t for t, in self.con().execute("select text from dropped where person=? order by rowid", (person,))]
+
+    def drop_rule(self, i: int) -> int:
+        with self._write, self.con() as con:
+            con.execute("insert or ignore into dropped select person, text from rules where id=?", (i,))
+            return self._unrule(con, "id=?", (i,))
 
     @staticmethod
     def _changed(con: sqlite3.Connection) -> None:

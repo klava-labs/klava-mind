@@ -58,7 +58,7 @@ def connect(home: Path, args: Any) -> int:
 
 
 def learn(home: Path) -> int:
-    from . import facts
+    from . import facts, rules
     from .embed import Embedder
     from .store import Store
 
@@ -68,13 +68,28 @@ def learn(home: Path) -> int:
         return 1
     store = Store(home / "klava-mind" / "memory.sqlite")
     try:
-        print(f"Done, {facts.learn(store, Embedder(home / 'klava-mind' / 'model'), lambda system, user: facts.ask(model['url'], model['model'], system, user), print)} new facts.")
+        ask = lambda system, user: facts.ask(model["url"], model["model"], system, user)  # noqa: E731
+        print(f"Done, {facts.learn(store, Embedder(home / 'klava-mind' / 'model'), ask, print)} new facts.")
+        if written := rules.learn(store, ask, print):
+            print(f"{written} rules from your corrections. See them: hermes klava-mind rules")
         return 0
     except KeyboardInterrupt:
         print("Stopped. What is written down stays.")
         return 130
     finally:
         store.close()
+
+
+def show_rules(store: Any, drop: int | None) -> int:
+    if drop is not None:
+        print("Dropped, and it will not be written again." if store.drop_rule(drop) else "There is no rule with this number.")
+        return 0
+    listed = [(person, i, text) for person in store.people() for i, text in store.rules(person)]
+    if not listed:
+        print("No rules yet. They come from corrections that were made more than once: hermes klava-mind learn")
+    for person, i, text in listed:
+        print(f"{i:>6}  {text if person == 'owner' else '(from someone else, ' + person + ')'}")
+    return 0
 
 
 def command(args: Any) -> None:
@@ -93,13 +108,15 @@ def command(args: Any) -> None:
             return answer(question)
 
         sys.exit(run(home, Embedder(home / "klava-mind" / "model"), print, agree))
-    if what in ("erase", "restore"):
+    if what in ("erase", "restore", "rules"):
         if not (sys.stdin.isatty() and sys.stdout.isatty()):  # an agent would show one person's words in another's chat
             sys.exit(f"`hermes klava-mind {what}` is for you, not for the agent: run it in a terminal.")
         from .store import Store
 
         store = Store(home / "klava-mind" / "memory.sqlite")
         try:
+            if what == "rules":
+                sys.exit(show_rules(store, args.drop))
             if what == "restore":
                 print(f"Restored {store.restore(args.ids)}.")
             sys.exit(erase(store) if what == "erase" else 0)
@@ -107,7 +124,7 @@ def command(args: Any) -> None:
             store.close()
     if what in ("model", "learn"):
         sys.exit(connect(home, args) if what == "model" else learn(home))
-    print("Usage: hermes klava-mind import [--yes] | erase | restore ID [ID ...] | model [URL NAME | --off] | learn")
+    print("Usage: hermes klava-mind import [--yes] | erase | restore ID [ID ...] | model [URL NAME | --off] | learn | rules [--drop ID]")
 
 
 def register_cli(subparser: Any) -> None:
@@ -117,9 +134,11 @@ def register_cli(subparser: Any) -> None:
     commands.add_parser("erase", help="Show what was forgotten and delete it for good")
     back = commands.add_parser("restore", help="Bring forgotten turns back")
     back.add_argument("ids", type=int, nargs="+", metavar="ID", help="numbers from `erase`")
-    which = commands.add_parser("model", help="Connect a model that writes down facts (optional)")
+    which = commands.add_parser("model", help="Connect a model that writes down facts and rules (optional)")
     which.add_argument("url", nargs="?", metavar="URL", help="an OpenAI-compatible address, for Ollama http://localhost:11434/v1")
     which.add_argument("name", nargs="?", metavar="NAME", help="the model there")
     which.add_argument("--off", action="store_true", help="disconnect it")
-    commands.add_parser("learn", help="Write down facts from new conversations with the connected model")
+    commands.add_parser("learn", help="Write down facts and rules from new conversations with the connected model")
+    kept = commands.add_parser("rules", help="Show what the agent learned from your corrections")
+    kept.add_argument("--drop", type=int, metavar="ID", help="throw a rule away for good")
     subparser.set_defaults(func=command)

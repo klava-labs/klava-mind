@@ -177,7 +177,7 @@ class FactTests(Base):
                 body = json.dumps({"choices": [{"message": {"content": answer(*(m["content"] for m in asked["messages"]))}}]}).encode(); self.send_response(200); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
         server = HTTPServer(("127.0.0.1", 0), Handler); threading.Thread(target=server.serve_forever, daemon=True).start(); self.addCleanup(server.server_close); self.addCleanup(server.shutdown); base = f"http://127.0.0.1:{server.server_port}"
         with mock.patch.object(part("embed"), "Embedder", lambda folder: self.model), mock.patch.dict("os.environ", {"http_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9", "no_proxy": "", "NO_PROXY": ""}):  # a proxy never sees what goes to this machine
-            self.cli("model", base + "/away", "tiny", says="y"); self.assertIn("0 new", self.cli("learn")); self.assertEqual(len(got), 1)  # a redirect is not followed
+            self.cli("model", base + "/away", "tiny", says="y"); self.assertIn("0 new", self.cli("learn")); self.assertEqual({path for path, *_ in got}, {"/away/chat/completions"})  # a redirect is not followed
             self.cli("model", base + "/v1/", "tiny", says="y"); self.assertIn("1 new", self.cli("learn", tty=False))
         self.assertEqual(got[-1][:2], ("/v1/chat/completions", "tiny")); self.assertIn("smoky", json.dumps(self.recall(p, "which tea for the office")["facts"]))
 

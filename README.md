@@ -48,7 +48,7 @@ Klava Mind works without a language model, and nothing below is needed. If you h
 
 ```bash
 hermes klava-mind model http://localhost:11434/v1 qwen3:14b   # Ollama here, any OpenAI-compatible address works
-hermes klava-mind learn                                       # reads what is new and writes down facts
+hermes klava-mind learn                                       # reads what is new, writes down facts and rules
 ```
 
 Run `learn` whenever you like, or every night from cron. It reads each turn once. `klava_mind_recall` then shows up to 20 facts next to the turns.
@@ -58,6 +58,39 @@ Run `learn` whenever you like, or every night from cron. It reads each turn once
 - Common shapes of keys and passwords are masked before anything is sent
 - A model can get things wrong. The turns stay as they were, and the agent is told that they count more
 - Give the model room for about 8,000 tokens: Ollama's default context can be too short
+
+### Rules from your corrections
+
+Search answers "what did we say about this". It does not help with "I have told you this three times": when you ask how tides work, nothing in the question points at the day you asked for shorter answers.
+
+The same `learn` therefore also reads for corrections. What you had to say in more than one conversation, or clearly meant for good, becomes one line that the agent sees in every new conversation:
+
+```
+Answer in at most two sentences.
+When giving any time, state it in UTC, never in local time.
+When writing a changelog, one line per change, the ticket last in brackets, like (#12).
+```
+
+```bash
+hermes klava-mind rules            # what it learned about you
+hermes klava-mind rules --drop 3   # throw one away, it will not be written again
+```
+
+- At most 15 rules per person, each one short. The list is made again when there are new corrections, so it does not grow.
+- Everyone who writes to the agent has their own rules.
+- A rule rests on your messages. Forget one of them and the rule goes with it.
+- A rule never stands in for a confirmation that Hermes would ask you for.
+
+Twelve invented people correct an assistant in old conversations, among 60 unrelated turns each. Then they ask for something new on another subject, and a script checks the answers:
+
+| Before the question the agent gets | Tasks done as this person likes |
+| --- | --- |
+| nothing | 14 of 48 |
+| what Klava Mind offers by itself | 15 of 48 |
+| the nine best turns its search finds, every time | 29 of 48 |
+| **what it offers by itself, and the rules** | **43 of 48** |
+
+What Klava Mind offered by itself contained the right correction for 1 question of 24. We wrote these tasks ourselves, so take them as a check that rules work, not as a comparison with others. The rules were written by Claude Sonnet, the answers by Claude Haiku. Now and then a rule is too general or a one-off wish becomes one, which is what `--drop` is for. Small local models have not been tried. To repeat it: `benchmarks/rules.py`.
 
 ## How well does it find things
 
