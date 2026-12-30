@@ -23,6 +23,16 @@ It is the first part of Klava, a personal agent that has been running every day 
 
 ## Install
 
+Paste this to your agent, and it does the rest:
+
+```text
+Set up Klava Mind for me. Read https://raw.githubusercontent.com/klava-labs/klava-mind/main/docs/agent-install.md and follow it.
+```
+
+It tells you what will be saved and downloaded, waits for your yes, and offers to bring your old conversations. You only restart Hermes at the end. Works from Hermes itself or from any agent with a terminal on the same machine.
+
+Or do it by hand:
+
 ```bash
 hermes plugins install klava-labs/klava-mind
 hermes config set memory.provider klava-mind
