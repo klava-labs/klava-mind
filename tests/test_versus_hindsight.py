@@ -19,6 +19,9 @@ class RulerTests(unittest.TestCase):
     def test_messages_go_in_pairs(self):
         self.assertEqual(vh.exchanges('[{"speaker": "Ann", "text": "Hi"}, {"speaker": "Bo", "text": "Yo"}, {"speaker": "Ann", "text": "Tea?"}]'), ["Ann: Hi\nBo: Yo", "Ann: Tea?"])
 
+    def test_word_search_puts_the_most_matching_turn_first_and_the_newer_of_equals(self):
+        self.assertEqual(vh.word_search("Where did Ann buy the red boat?", ["Bo sleeps", "Ann saw a boat", "ANN will buy boats, red ones", "Ann has a boat"]), ["ANN will buy boats, red ones", "Ann has a boat", "Ann saw a boat"])
+
     def test_facts_leave_the_quoted_passages_out(self):
         self.assertEqual(vh.facts("**[world]** Ann likes tea\n_mentioned: 2023_\n> [{\"text\": \"tea\"}]\nnext"), "**[world]** Ann likes tea\nnext")
 

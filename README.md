@@ -85,6 +85,7 @@ We ran Mnemosyne ourselves, with its own code and search model. It got every mes
 | the first | 500 | 1,000 | 2,000 | 8,000 tokens | everything it returns |
 |---|---:|---:|---:|---:|---:|
 | **Klava Mind** | **79%** | **86%** | **89%** | 89% | 89% in 1,500 tokens |
+| Word search over the same turns, like grep | 67% | 74% | 78% | 89% | 96% in 19,900 |
 | Hybrid search | 42% | 61% | 74% | 91% | 98% in 19,100 |
 | Hindsight | 16% | 26% | 38% | 88% | 100% in 31,400 |
 | Hindsight, its facts alone | 48% | 57% | 62% | 63% | 63% in 2,700 |
@@ -92,7 +93,8 @@ We ran Mnemosyne ourselves, with its own code and search model. It got every mes
 
 Hindsight and hybrid search are the runs Hindsight's authors published in their [Agent Memory Benchmark](https://github.com/hindsightai/agent-memory-benchmark). You can [repeat this](benchmarks/versus_hindsight.py).
 
-- Those runs were set up to return a lot, and the cut is ours. Asked for less, Hindsight would pack it differently
+- Plain word search is a strong rival. Ours finds more in little space, because it looks for meaning as well as words. By 8,000 tokens the two are even
+- The published runs were set up to return a lot, and the cut is ours. Asked for less, Hindsight would pack it differently
 - With no limit it finds more than we do: 100% against 89%. A whole conversation here is about 20,000 tokens
 - Its facts are retold in other words, so a word for word check is hard on them
 - This says the answer was there, not that a model used it. On 150 questions about a person's tastes (PersonaMem, GigaChat 4 Ultra answering) we were behind: 101 right with our turns, 108 with Hindsight's. That gap can be chance. Ours were 8,000 tokens a question, theirs 18,500
