@@ -78,9 +78,28 @@ Uteke, agentmemory and gbrain are scored from the per-question results those pro
 
 We ran Mnemosyne ourselves, with its own code and search model. It got every message of both sides in full and searched all conversations at once, which is more than its Hermes plugin does by default. Its nightly summaries need a language model and were not part of this. You can [repeat the run](benchmarks/versus_mnemosyne.py).
 
+### How much has to be read to reach the answer
+
+[LoCoMo](https://github.com/snap-research/locomo) is ten long conversations between two people. We took the 481 questions whose answer stands word for word in the conversation, cut what each memory returned after the first N tokens and looked whether the answer was already there. No language model involved, and nothing in Klava Mind was tuned on this set.
+
+| the first | 500 | 1,000 | 2,000 | 8,000 tokens | everything it returns |
+|---|---:|---:|---:|---:|---:|
+| **Klava Mind** | **79%** | **86%** | **89%** | 89% | 89% in 1,500 tokens |
+| Hybrid search | 42% | 61% | 74% | 91% | 98% in 19,100 |
+| Hindsight | 16% | 26% | 38% | 88% | 100% in 31,400 |
+| Hindsight, its facts alone | 48% | 57% | 62% | 63% | 63% in 2,700 |
+| the same turns in random order | 7% | 12% | 20% | 50% | |
+
+Hindsight and hybrid search are the runs Hindsight's authors published in their [Agent Memory Benchmark](https://github.com/hindsightai/agent-memory-benchmark). You can [repeat this](benchmarks/versus_hindsight.py).
+
+- Those runs were set up to return a lot, and the cut is ours. Asked for less, Hindsight would pack it differently
+- With no limit it finds more than we do: 100% against 89%. A whole conversation here is about 20,000 tokens
+- Its facts are retold in other words, so a word for word check is hard on them
+- This says the answer was there, not that a model used it. On 150 questions about a person's tastes (PersonaMem, GigaChat 4 Ultra answering) we were behind: 101 right with our turns, 108 with Hindsight's. That gap can be chance. Ours were 8,000 tokens a question, theirs 18,500
+
 ### And do the answers come out right
 
-100 random questions from the same set. One model (gpt-5.6-luna) answered from what each memory had found, and the same model marked every answer against the right one, with the wording of [OmniMemEval](https://github.com/MemTensor/OmniMemEval).
+100 random questions from LongMemEval. One model (gpt-5.6-luna) answered from what each memory had found, and the same model marked every answer against the right one, with the wording of [OmniMemEval](https://github.com/MemTensor/OmniMemEval).
 
 | | right answers | tokens read per question |
 |---|---:|---:|
