@@ -58,4 +58,4 @@ Klava Mind starts working after Hermes restarts. Do not restart it yourself: tha
 - in a messenger: send `/restart`
 - in a terminal or the desktop app: close Hermes and open it again
 
-Then leave them with this: talk as usual, and in a new conversation ask about something you discussed before. To forget something, just ask. To see what else it can do: `hermes klava-mind --help`.
+Then leave them with this: talk as usual, and in a new conversation ask about something you discussed before. The very first message after a restart may come without memories, because the search model is still loading; the next one has them. To forget something, just ask. To see what else it can do: `hermes klava-mind --help`.
