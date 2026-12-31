@@ -4,7 +4,7 @@
 
 Long-term memory for [Hermes Agent](https://github.com/NousResearch/hermes-agent) that stays on your machine.
 
-Your agent forgets you between sessions. Klava Mind keeps every conversation, finds the right one by meaning, by words and by date, and puts it in front of the agent when it matters.
+Your agent forgets you between sessions. Klava Mind keeps your conversations, finds the right one by meaning, by words and by date, and puts it in front of the agent when it matters.
 
 ```
 you, in May       The accountant is Marta, she only answers before noon.
@@ -17,7 +17,7 @@ Klava Mind        [2026-05-14] The accountant is Marta, she only answers before 
 - **Understands time.** "Ten days ago", "last month", "in August", in English and Russian
 - **Keeps people apart.** Everyone who writes to your agent has their own memory. A group chat has a separate one, so nothing said in private surfaces there. You are one person in the terminal and in the desktop app
 - **Quiet.** It offers a memory only when it is close enough, and says nothing on "ok" and "thanks"
-- **Forgets when you ask.** The turn is out of sight at once. Only you can erase it for good, or bring it back
+- **Forgets when you ask.** The turn is out of sight at once and stays on disk until you erase it for good or bring it back, in a terminal
 
 It is the first part of Klava, a personal agent that has been running every day since spring 2026. The memory grew there, on real conversations in Russian and English.
 
@@ -38,7 +38,7 @@ Needs Hermes 1.1.0 or newer. For Hermes 0.23, take the [v0.1.0](https://github.c
 hermes klava-mind import
 ```
 
-It counts what it found and asks before it starts. Everyone who wrote to your agent gets only their own conversations back, group chats stay with their group, and when it is unclear who was writing, the conversation does not go into anyone's personal memory. Scheduled jobs and subagents are skipped.
+It never starts by itself: it counts what it found and asks first, unless you add `--yes`. Everyone who wrote to your agent gets only their own conversations back, group chats stay with their group, and when it is unclear who was writing, the conversation does not go into anyone's personal memory. Scheduled jobs and subagents are skipped.
 
 You can stop and go on later, and running it again adds nothing twice. Search by words works at once. Preparing search by meaning takes up to two minutes per thousand turns on an M4 Mac, longer on a small server.
 
@@ -93,7 +93,7 @@ The rankings and our 100 answers are in [`benchmarks/`](benchmarks). `python ben
 
 ## How it works
 
-Every turn, your message with the reply, is saved at once as plain text. A background thread then gives it two vectors, one for its opening and one for the whole.
+Every turn, your message with the reply, is saved at once as plain text. Only very short and trivial ones, like "ok", are skipped. A background thread then gives it two vectors, one for its opening and one for the whole.
 
 A question is compared with each turn in four ways: opening and whole, by meaning and by words. The four scores are put on one scale and added up. If the question names a time, turns from those days move up.
 
@@ -113,7 +113,7 @@ hermes klava-mind erase        # shows what was forgotten, asks, deletes it for 
 hermes klava-mind restore 12   # brings turn 12 back
 ```
 
-Both work only in a terminal, so that an agent cannot show what you forgot to someone else. Hermes hides the commands of memory plugins while `plugins.isolation` is `host`. Memory itself works in both modes.
+Both refuse to run without a terminal, so an ordinary command from an agent does not get through. This is not a security boundary: an agent that can open a terminal of its own could still run them, and `import` too. Hermes hides the commands of memory plugins while `plugins.isolation` is `host`. Memory itself works in both modes.
 
 ## Your data
 
